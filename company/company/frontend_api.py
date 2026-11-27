@@ -576,6 +576,225 @@ def rename_doc(doctype, old, new, merge=False):
 
 
 @frappe.whitelist()
+def get_telecalling_dashboard_stats(start_date=None, end_date=None):
+    """
+    Fetch Telecalling dashboard statistics with optional date filter and 7-day trend series:
+    - all_leads
+    - average_followup (quality == 'Average')
+    - cold_needed_later (quality == 'Cold')
+    - hot_leads (quality == 'Hot')
+    - proposal_followups (leads with open/sent proposals)
+    - charts (7-day daily counts for sparklines and % change)
+    """
+    user = frappe.session.user
+    has_user_permission = frappe.db.exists("User Permission", {"user": user, "allow": "User"})
+
+    lead_filters = {}
+    if has_user_permission:
+        lead_filters["owner_name"] = user
+
+    if start_date and end_date:
+        lead_filters["creation"] = ["between", [start_date, f"{end_date} 23:59:59"]]
+    elif start_date:
+        lead_filters["creation"] = [">=", start_date]
+    elif end_date:
+        lead_filters["creation"] = ["<=", f"{end_date} 23:59:59"]
+
+    all_leads = 0
+    average_followup = 0
+    cold_needed_later = 0
+    hot_leads = 0
+    proposal_followups = 0
+
+    categories = []
+    series_all = []
+    series_hot = []
+    series_avg = []
+    series_cold = []
+    series_proposals = []
+    leads_by_status = []
+
+    if frappe.has_permission("Lead", "read"):
+        all_leads = frappe.db.count("Lead", lead_filters)
+        average_followup = frappe.db.count("Lead", {**lead_filters, "quality": "Average"})
+        cold_needed_later = frappe.db.count("Lead", {**lead_filters, "quality": "Cold"})
+        hot_leads = frappe.db.count("Lead", {**lead_filters, "quality": "Hot"})
+
+        try:
+            status_rows = frappe.get_all(
+                "Lead",
+                filters=lead_filters,
+                fields=["workflow_state as status", "COUNT(name) as count"],
+                group_by="workflow_state",
+            )
+            leads_by_status = [
+                {"status": row.status or "New Lead", "count": row.count}
+                for row in status_rows
+                if row.count
+            ]
+        except Exception as e:
+            frappe.log_error(f"Error grouping leads by status: {str(e)}")
+
+        try:
+            date_sql = ""
+            params = []
+            if has_user_permission:
+                date_sql += " AND l.owner_name = %s"
+                params.append(user)
+            if start_date and end_date:
+                date_sql += " AND p.creation BETWEEN %s AND %s"
+                params.extend([start_date, f"{end_date} 23:59:59"])
+            elif start_date:
+                date_sql += " AND p.creation >= %s"
+                params.append(start_date)
+            elif end_date:
+                date_sql += " AND p.creation <= %s"
+                params.append(f"{end_date} 23:59:59")
+
+            res = frappe.db.sql(f"""
+                SELECT COUNT(DISTINCT p.lead)
+                FROM `tabProposal` p
+                INNER JOIN `tabLead` l ON l.name = p.lead
+                WHERE p.lead IS NOT NULL AND p.lead != ''
+                AND COALESCE(p.status, '') NOT IN ('Accepted', 'Rejected', 'Cancelled', 'Approved', 'Declined')
+                {date_sql}
+            """, tuple(params))
+            proposal_followups = int(res[0][0]) if res else 0
+        except Exception as e:
+            frappe.log_error(f"Error counting proposal followups: {str(e)}")
+
+        # Build 7-day trend series for sparklines
+        today = frappe.utils.getdate(frappe.utils.today())
+        for i in range(6, -1, -1):
+            day = frappe.utils.add_days(today, -i)
+            day_str = str(day)
+            categories.append(day.strftime("%a"))
+            day_range = ["between", [f"{day_str} 00:00:00", f"{day_str} 23:59:59"]]
+            base_day_filter = {"creation": day_range}
+            if has_user_permission:
+                base_day_filter["owner_name"] = user
+
+            series_all.append(frappe.db.count("Lead", base_day_filter))
+            series_hot.append(frappe.db.count("Lead", {**base_day_filter, "quality": "Hot"}))
+            series_avg.append(frappe.db.count("Lead", {**base_day_filter, "quality": "Average"}))
+            series_cold.append(frappe.db.count("Lead", {**base_day_filter, "quality": "Cold"}))
+            try:
+                p_params = [f"{day_str} 00:00:00", f"{day_str} 23:59:59"]
+                owner_clause = ""
+                if has_user_permission:
+                    owner_clause = " AND l.owner_name = %s"
+                    p_params.append(user)
+                p_res = frappe.db.sql(f"""
+                    SELECT COUNT(DISTINCT p.lead)
+                    FROM `tabProposal` p
+                    INNER JOIN `tabLead` l ON l.name = p.lead
+                    WHERE p.lead IS NOT NULL AND p.lead != ''
+                    AND COALESCE(p.status, '') NOT IN ('Accepted', 'Rejected', 'Cancelled', 'Approved', 'Declined')
+                    AND p.creation BETWEEN %s AND %s
+                    {owner_clause}
+                """, tuple(p_params))
+                series_proposals.append(int(p_res[0][0]) if p_res else 0)
+            except Exception:
+                series_proposals.append(0)
+    else:
+        categories = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+        series_all = [0] * 7
+        series_hot = [0] * 7
+        series_avg = [0] * 7
+        series_cold = [0] * 7
+        series_proposals = [0] * 7
+
+    return {
+        "all_leads": all_leads,
+        "average_followup": average_followup,
+        "cold_needed_later": cold_needed_later,
+        "hot_leads": hot_leads,
+        "proposal_followups": proposal_followups,
+        "leads_by_status": leads_by_status,
+        "charts": {
+            "categories": categories,
+            "all_leads": series_all,
+            "hot_leads": series_hot,
+            "average_followup": series_avg,
+            "cold_needed_later": series_cold,
+            "proposal_followups": series_proposals,
+        },
+    }
+
+
+@frappe.whitelist()
+def get_telecalling_calendar_events(start=None, end=None):
+    """
+    Fetch calendar events for Telecalling dashboard combining Events, Calls, and Meetings.
+    """
+    user = frappe.session.user
+    has_user_permission = frappe.db.exists("User Permission", {"user": user, "allow": "User"})
+    items = []
+
+    try:
+        if frappe.has_permission("Calls", "read"):
+            call_filters = {}
+            if has_user_permission:
+                call_filters["owner_name"] = user
+            if start and end:
+                call_filters["call_start_time"] = ["between", [start, f"{end} 23:59:59"]]
+            calls = frappe.get_all(
+                "Calls",
+                filters=call_filters,
+                fields=["name", "title", "call_for", "lead_name", "call_start_time", "call_end_time", "outgoing_call_status", "color"],
+                limit_page_length=500,
+                order_by="call_start_time asc",
+            )
+            for c in calls:
+                if c.call_start_time:
+                    items.append({
+                        "id": f"call-{c.name}",
+                        "name": c.name,
+                        "doctype": "Calls",
+                        "title": f"Call: {c.title or c.lead_name or c.name}",
+                        "start": str(c.call_start_time),
+                        "end": str(c.call_end_time or c.call_start_time),
+                        "color": c.color or "#00A76F",
+                        "status": c.outgoing_call_status,
+                        "lead_name": c.lead_name,
+                    })
+    except Exception as e:
+        frappe.log_error(f"Error fetching telecalling calendar calls: {str(e)}")
+
+    try:
+        if frappe.has_permission("Meeting", "read"):
+            meet_filters = {}
+            if has_user_permission:
+                meet_filters["owner_name"] = user
+            if start and end:
+                meet_filters["from"] = ["between", [start, f"{end} 23:59:59"]]
+            meetings = frappe.get_all(
+                "Meeting",
+                filters=meet_filters,
+                fields=["name", "title", "meet_for", "lead_name", "from", "to", "outgoing_call_status", "meeting_venue", "location"],
+                limit_page_length=500,
+                order_by="`from` asc",
+            )
+            for m in meetings:
+                if m.get("from"):
+                    items.append({
+                        "id": f"meeting-{m.name}",
+                        "name": m.name,
+                        "doctype": "Meeting",
+                        "title": f"Meeting: {m.title or m.lead_name or m.name}",
+                        "start": str(m.get("from")),
+                        "end": str(m.get("to") or m.get("from")),
+                        "color": "#8E33FF",
+                        "status": m.outgoing_call_status,
+                        "lead_name": m.lead_name,
+                    })
+    except Exception as e:
+        frappe.log_error(f"Error fetching telecalling calendar meetings: {str(e)}")
+
+    return items
+
+
+@frappe.whitelist()
 def get_today_activities():
     """
     Fetch today's calls and meetings.

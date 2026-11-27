@@ -37,7 +37,6 @@ class IntegrationTestCRMEmailAutomation(IntegrationTestCase):
 			"lead_name": "Automation Tester",
 			"email": "auto_test@example.com",
 			"phone_number": "+919876543210",
-			"leads_type": "Incoming",
 			"leads_from": "Website",
 			"status": "Not Converted",
 			"phone_numbers": [{"phone": "+919876543210"}]

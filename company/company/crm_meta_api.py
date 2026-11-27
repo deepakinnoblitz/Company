@@ -570,7 +570,6 @@ def process_meta_lead_job(meta_lead_name, queue_job_name):
         lead_fields = {
             "doctype": "Lead",
             "leads_from": extracted_data.get("leads_from") or "Meta Lead Ads",
-            "leads_type": extracted_data.get("leads_type") or "Incoming",
             "status": "Not Converted",
             "phone_number": phone,
         }

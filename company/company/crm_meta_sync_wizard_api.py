@@ -372,12 +372,6 @@ def import_selected_meta_pages_and_forms(account_name=None, selected_pages=None,
 
                 # Automatically add defaults for mandatory lead fields
                 form_doc.append("field_mappings", {
-                    "crm_field": "leads_type",
-                    "default_value": "Incoming",
-                    "required": 0,
-                    "transform_function": "None"
-                })
-                form_doc.append("field_mappings", {
                     "crm_field": "leads_from",
                     "default_value": "Meta Lead Ads",
                     "required": 0,
