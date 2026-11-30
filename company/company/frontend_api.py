@@ -613,6 +613,9 @@ def get_technical_sales_dashboard_stats(start_date=None, end_date=None):
     contacts = count_dt("Contacts")
     accounts = count_dt("Accounts")
     proposals = count_dt("Proposal")
+    proposals_sent = count_dt("Proposal", {"status": "Sent"})
+    proposals_approved = count_dt("Proposal", {"status": "Approved"})
+    proposals_rejected = count_dt("Proposal", {"status": "Rejected"})
 
     leads_by_status = []
     if frappe.has_permission("Lead", "read"):
@@ -646,6 +649,9 @@ def get_technical_sales_dashboard_stats(start_date=None, end_date=None):
     series_contacts = []
     series_accounts = []
     series_proposals = []
+    series_proposals_sent = []
+    series_proposals_approved = []
+    series_proposals_rejected = []
 
     today = frappe.utils.getdate(frappe.utils.today())
     for i in range(6, -1, -1):
@@ -660,7 +666,11 @@ def get_technical_sales_dashboard_stats(start_date=None, end_date=None):
         series_hot.append(frappe.db.count("Lead", {**day_filter, "quality": "Hot"}) if frappe.has_permission("Lead", "read") else 0)
         series_contacts.append(frappe.db.count("Contacts", day_filter) if frappe.has_permission("Contacts", "read") else 0)
         series_accounts.append(frappe.db.count("Accounts", day_filter) if frappe.has_permission("Accounts", "read") else 0)
-        series_proposals.append(frappe.db.count("Proposal", day_filter) if frappe.has_permission("Proposal", "read") else 0)
+        has_prop_perm = frappe.has_permission("Proposal", "read")
+        series_proposals.append(frappe.db.count("Proposal", day_filter) if has_prop_perm else 0)
+        series_proposals_sent.append(frappe.db.count("Proposal", {**day_filter, "status": "Sent"}) if has_prop_perm else 0)
+        series_proposals_approved.append(frappe.db.count("Proposal", {**day_filter, "status": "Approved"}) if has_prop_perm else 0)
+        series_proposals_rejected.append(frappe.db.count("Proposal", {**day_filter, "status": "Rejected"}) if has_prop_perm else 0)
 
     return {
         "leads": leads,
@@ -668,6 +678,9 @@ def get_technical_sales_dashboard_stats(start_date=None, end_date=None):
         "contacts": contacts,
         "accounts": accounts,
         "proposals": proposals,
+        "proposals_sent": proposals_sent,
+        "proposals_approved": proposals_approved,
+        "proposals_rejected": proposals_rejected,
         "leads_by_status": leads_by_status,
         "proposals_by_status": proposals_by_status,
         "charts": {
@@ -677,6 +690,9 @@ def get_technical_sales_dashboard_stats(start_date=None, end_date=None):
             "contacts": series_contacts,
             "accounts": series_accounts,
             "proposals": series_proposals,
+            "proposals_sent": series_proposals_sent,
+            "proposals_approved": series_proposals_approved,
+            "proposals_rejected": series_proposals_rejected,
         },
     }
 
@@ -840,14 +856,16 @@ def get_telecalling_calendar_events(start=None, end=None):
     try:
         if frappe.has_permission("Calls", "read"):
             call_filters = {}
+            call_or_filters = None
             if has_user_permission:
-                call_filters["owner_name"] = user
+                call_or_filters = [["owner_name", "=", user], ["call_owner", "=", user]]
             if start and end:
                 call_filters["call_start_time"] = ["between", [start, f"{end} 23:59:59"]]
             calls = frappe.get_all(
                 "Calls",
                 filters=call_filters,
-                fields=["name", "title", "call_for", "lead_name", "call_start_time", "call_end_time", "outgoing_call_status", "color"],
+                or_filters=call_or_filters,
+                fields=["name", "title", "call_for", "lead_name", "call_start_time", "call_end_time", "outgoing_call_status", "call_type", "call_owner", "color"],
                 limit_page_length=500,
                 order_by="call_start_time asc",
             )
@@ -860,8 +878,10 @@ def get_telecalling_calendar_events(start=None, end=None):
                         "title": f"Call: {c.title or c.lead_name or c.name}",
                         "start": str(c.call_start_time),
                         "end": str(c.call_end_time or c.call_start_time),
-                        "color": c.color or "#00A76F",
+                        "color": c.color or ("#8E33FF" if c.call_type == "Proposal Followup" else "#00A76F"),
                         "status": c.outgoing_call_status,
+                        "call_type": c.call_type,
+                        "call_owner": c.call_owner,
                         "lead_name": c.lead_name,
                     })
     except Exception as e:
@@ -870,14 +890,16 @@ def get_telecalling_calendar_events(start=None, end=None):
     try:
         if frappe.has_permission("Meeting", "read"):
             meet_filters = {}
+            meet_or_filters = None
             if has_user_permission:
-                meet_filters["owner_name"] = user
+                meet_or_filters = [["owner_name", "=", user], ["meeting_owner", "=", user]]
             if start and end:
                 meet_filters["from"] = ["between", [start, f"{end} 23:59:59"]]
             meetings = frappe.get_all(
                 "Meeting",
                 filters=meet_filters,
-                fields=["name", "title", "meet_for", "lead_name", "from", "to", "outgoing_call_status", "meeting_venue", "location"],
+                or_filters=meet_or_filters,
+                fields=["name", "title", "meet_for", "lead_name", "from", "to", "outgoing_call_status", "meeting_venue", "location", "meeting_type", "meeting_owner"],
                 limit_page_length=500,
                 order_by="`from` asc",
             )
@@ -892,6 +914,8 @@ def get_telecalling_calendar_events(start=None, end=None):
                         "end": str(m.get("to") or m.get("from")),
                         "color": "#8E33FF",
                         "status": m.outgoing_call_status,
+                        "meeting_type": m.meeting_type,
+                        "meeting_owner": m.meeting_owner,
                         "lead_name": m.lead_name,
                     })
     except Exception as e:
@@ -908,12 +932,15 @@ def get_today_activities():
     user = frappe.get_value("User", frappe.session.user, "name")
     from datetime import datetime
 
-    # Only filter by owner if the user has a User Permission record
-    has_user_permission = frappe.db.exists("User Permission", {"user": user, "allow": "User"})
+    # Filter by owner/assignee if the user has a User Permission record or is not a System Manager
+    roles = frappe.get_roles(user)
+    is_admin = user == "Administrator" or "System Manager" in roles
+    has_user_permission = bool(frappe.db.exists("User Permission", {"user": user, "allow": "User"})) or not is_admin
 
     activities = {
         "calls": [],
-        "meetings": []
+        "meetings": [],
+        "proposal_followups": []
     }
 
     # Get today's date
@@ -924,20 +951,37 @@ def get_today_activities():
         if frappe.has_permission("Calls", "read"):
             if has_user_permission:
                 activities["calls"] = frappe.db.sql("""
-                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose
+                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose, call_type, call_owner
                     FROM `tabCalls`
                     WHERE DATE(call_start_time) = %s
-                    AND owner_name = %s
+                    AND (owner_name = %s OR call_owner = %s)
                     ORDER BY call_start_time ASC
                     LIMIT 10
-                """, (today_date, user), as_dict=True)
+                """, (today_date, user, user), as_dict=True)
+                activities["proposal_followups"] = frappe.db.sql("""
+                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose, call_type, call_owner, 'Call' AS followup_kind
+                    FROM `tabCalls`
+                    WHERE DATE(call_start_time) = %s
+                    AND call_type = 'Proposal Followup'
+                    AND (owner_name = %s OR call_owner = %s)
+                    ORDER BY call_start_time ASC
+                    LIMIT 20
+                """, (today_date, user, user), as_dict=True)
             else:
                 activities["calls"] = frappe.db.sql("""
-                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose
+                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose, call_type, call_owner
                     FROM `tabCalls`
                     WHERE DATE(call_start_time) = %s
                     ORDER BY call_start_time ASC
                     LIMIT 10
+                """, (today_date,), as_dict=True)
+                activities["proposal_followups"] = frappe.db.sql("""
+                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose, call_type, call_owner, 'Call' AS followup_kind
+                    FROM `tabCalls`
+                    WHERE DATE(call_start_time) = %s
+                    AND call_type = 'Proposal Followup'
+                    ORDER BY call_start_time ASC
+                    LIMIT 20
                 """, (today_date,), as_dict=True)
     except Exception as e:
         frappe.log_error(f"Error fetching calls for dashboard: {str(e)}")
@@ -947,21 +991,43 @@ def get_today_activities():
         if frappe.has_permission("Meeting", "read"):
             if has_user_permission:
                 activities["meetings"] = frappe.db.sql("""
-                    SELECT name, title, meet_for, lead_name, `from`, `to`, outgoing_call_status, meeting_venue, location
+                    SELECT name, title, meet_for, lead_name, `from`, `to`, outgoing_call_status, meeting_venue, location, meeting_type, meeting_owner
                     FROM `tabMeeting`
                     WHERE DATE(`from`) = %s
-                    AND owner_name = %s
+                    AND (owner_name = %s OR meeting_owner = %s)
                     ORDER BY `from` ASC
                     LIMIT 10
-                """, (today_date, user), as_dict=True)
+                """, (today_date, user, user), as_dict=True)
+                proposal_meetings = frappe.db.sql("""
+                    SELECT name, title, meet_for AS call_for, lead_name, `from` AS call_start_time, `to` AS call_end_time, outgoing_call_status, meeting_type AS call_type, meeting_owner AS call_owner, 'Meeting' AS followup_kind
+                    FROM `tabMeeting`
+                    WHERE DATE(`from`) = %s
+                    AND meeting_type = 'Proposal Followup'
+                    AND (owner_name = %s OR meeting_owner = %s)
+                    ORDER BY `from` ASC
+                    LIMIT 20
+                """, (today_date, user, user), as_dict=True)
             else:
                 activities["meetings"] = frappe.db.sql("""
-                    SELECT name, title, meet_for, lead_name, `from`, `to`, outgoing_call_status, meeting_venue, location
+                    SELECT name, title, meet_for, lead_name, `from`, `to`, outgoing_call_status, meeting_venue, location, meeting_type, meeting_owner
                     FROM `tabMeeting`
                     WHERE DATE(`from`) = %s
                     ORDER BY `from` ASC
                     LIMIT 10
                 """, (today_date,), as_dict=True)
+                proposal_meetings = frappe.db.sql("""
+                    SELECT name, title, meet_for AS call_for, lead_name, `from` AS call_start_time, `to` AS call_end_time, outgoing_call_status, meeting_type AS call_type, meeting_owner AS call_owner, 'Meeting' AS followup_kind
+                    FROM `tabMeeting`
+                    WHERE DATE(`from`) = %s
+                    AND meeting_type = 'Proposal Followup'
+                    ORDER BY `from` ASC
+                    LIMIT 20
+                """, (today_date,), as_dict=True)
+            if proposal_meetings:
+                activities["proposal_followups"] = sorted(
+                    activities["proposal_followups"] + proposal_meetings,
+                    key=lambda item: str(item.get("call_start_time") or ""),
+                )
     except Exception as e:
         frappe.log_error(f"Error fetching meetings for dashboard: {str(e)}")
 

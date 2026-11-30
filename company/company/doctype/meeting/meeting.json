@@ -20,6 +20,8 @@
   "from",
   "to",
   "outgoing_call_status",
+  "meeting_type",
+  "meeting_owner",
   "completed_meet_status",
   "completed_meet_notes",
   "meeting_notes",
@@ -100,6 +102,21 @@
    "fieldtype": "Select",
    "label": "Meet Status",
    "options": "Scheduled\nCompleted"
+  },
+  {
+   "default": "General",
+   "fieldname": "meeting_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Type",
+   "options": "\nGeneral\nProposal Followup"
+  },
+  {
+   "fieldname": "meeting_owner",
+   "fieldtype": "Link",
+   "label": "Assign To",
+   "options": "User"
   },
   {
    "default": "0",
@@ -246,6 +263,18 @@
    "read": 1,
    "report": 1,
    "role": "Technical Sales",
+   "select": 1,
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Telecalling",
    "select": 1,
    "share": 1,
    "write": 1

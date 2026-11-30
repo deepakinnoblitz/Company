@@ -8,6 +8,15 @@ from company.company.reminders import handle_meet_reminder
 
 class Meeting(Document):
 
+    def before_save(self):
+        if self.meeting_owner:
+            self.owner_name = self.meeting_owner
+        elif self.owner_name:
+            self.meeting_owner = self.owner_name
+        else:
+            self.meeting_owner = frappe.session.user
+            self.owner_name = frappe.session.user
+
     def validate(self):
         self.validate_meeting_time()
 
@@ -42,10 +51,15 @@ class Meeting(Document):
         """Create Event when Meeting is created."""
         create_event_for_meeting(self)
         handle_meet_reminder(self)
+        if self.meeting_owner and self.meeting_owner != frappe.session.user:
+            enqueue_meeting_assignment_chat(self.name, frappe.session.user, self.meeting_owner)
 
     def on_update(self):
 
         handle_meet_reminder(self)
+
+        if self.has_value_changed("meeting_owner") and self.meeting_owner and self.meeting_owner != frappe.session.user:
+            enqueue_meeting_assignment_chat(self.name, frappe.session.user, self.meeting_owner)
 
         """Update or create Event when Meeting is modified."""
 
@@ -79,6 +93,87 @@ class Meeting(Document):
         """
         from company.company.reminders import delete_reminders_and_linked_events
         delete_reminders_and_linked_events("Meeting", self.name)
+
+
+def enqueue_meeting_assignment_chat(meeting_name, sender_user, receiver_user):
+    frappe.enqueue(
+        "company.company.doctype.meeting.meeting.send_meeting_assignment_chat",
+        meeting_name=meeting_name,
+        sender_user=sender_user,
+        receiver_user=receiver_user,
+        queue="short",
+        now=frappe.flags.in_test,
+    )
+
+
+def send_meeting_assignment_chat(meeting_name, sender_user, receiver_user):
+    """Send an InnoChat direct message when a Meeting is assigned to another user."""
+    if not meeting_name or not sender_user or not receiver_user or sender_user == receiver_user:
+        return
+
+    try:
+        from clefincode_chat.api.api_1_2_1.api import send, create_channel
+
+        doc = frappe.get_doc("Meeting", meeting_name)
+        sender_email = frappe.db.get_value("User", sender_user, "email") or sender_user
+        receiver_email = frappe.db.get_value("User", receiver_user, "email") or receiver_user
+        if sender_email.strip().lower() == receiver_email.strip().lower():
+            return
+
+        sender_name = frappe.db.get_value("User", sender_user, "full_name") or sender_user
+
+        room_name = frappe.db.sql("""
+            SELECT c.name
+            FROM `tabClefinCode Chat Channel` c
+            JOIN `tabClefinCode Chat Channel User` u1 ON u1.parent = c.name
+            JOIN `tabClefinCode Chat Channel User` u2 ON u2.parent = c.name
+            WHERE c.type = 'Direct'
+            AND c.is_parent = 1
+            AND u1.user = %s
+            AND u2.user = %s
+        """, (sender_email, receiver_email), pluck=True)
+
+        if room_name:
+            room_id = room_name[0]
+        else:
+            users_json = frappe.as_json([
+                {"email": sender_email, "platform": "Chat"},
+                {"email": receiver_email, "platform": "Chat"},
+            ])
+            res = create_channel(
+                channel_name="",
+                users=users_json,
+                type="Direct",
+                last_message="",
+                creator_email=sender_email,
+                creator=sender_name,
+            )
+            room_id = res.get("results", [{}])[0].get("room") if isinstance(res, dict) else None
+
+        if not room_id:
+            return
+
+        meeting_type_label = doc.get("meeting_type") or "General"
+        start_str = format_datetime(doc.get("from"), "dd MMM yyyy, hh:mm a") if doc.get("from") else "Not scheduled"
+        lead_part = f"<br><b>Lead:</b> {doc.lead_name}" if doc.lead_name else ""
+        content = (
+            f"<b>Meeting Assigned by {sender_name}</b><br>"
+            f"<b>Title:</b> {doc.title or doc.name}<br>"
+            f"<b>Type:</b> {meeting_type_label}"
+            f"{lead_part}<br>"
+            f"<b>Time:</b> {start_str}"
+        )
+
+        send(
+            content=content,
+            user=sender_name,
+            room=room_id,
+            email=sender_email,
+            is_link=0,
+            is_media=0,
+        )
+    except Exception:
+        frappe.log_error(title="Meeting Assignment Chat Notification Error", message=frappe.get_traceback())
 
 
 # -------------------------------------------------------
