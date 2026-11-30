@@ -576,6 +576,112 @@ def rename_doc(doctype, old, new, merge=False):
 
 
 @frappe.whitelist()
+def get_technical_sales_dashboard_stats(start_date=None, end_date=None):
+    """
+    Fetch Technical Sales dashboard statistics:
+    - leads, hot_leads, contacts, accounts, proposals
+    - leads_by_status, proposals_by_status
+    - 7-day trend charts
+    """
+    user = frappe.session.user
+    has_user_permission = frappe.db.exists("User Permission", {"user": user, "allow": "User"})
+
+    base_filters = {}
+    if has_user_permission:
+        base_filters["owner_name"] = user
+
+    if start_date and end_date:
+        base_filters["creation"] = ["between", [start_date, f"{end_date} 23:59:59"]]
+    elif start_date:
+        base_filters["creation"] = [">=", start_date]
+    elif end_date:
+        base_filters["creation"] = ["<=", f"{end_date} 23:59:59"]
+
+    def count_dt(dt, extra=None):
+        try:
+            if frappe.has_permission(dt, "read"):
+                f = dict(base_filters)
+                if extra:
+                    f.update(extra)
+                return frappe.db.count(dt, f)
+        except Exception:
+            pass
+        return 0
+
+    leads = count_dt("Lead")
+    hot_leads = count_dt("Lead", {"quality": "Hot"})
+    contacts = count_dt("Contacts")
+    accounts = count_dt("Accounts")
+    proposals = count_dt("Proposal")
+
+    leads_by_status = []
+    if frappe.has_permission("Lead", "read"):
+        try:
+            rows = frappe.get_all(
+                "Lead",
+                filters=base_filters,
+                fields=["workflow_state as status", "COUNT(name) as count"],
+                group_by="workflow_state",
+            )
+            leads_by_status = [{"status": r.status or "New Lead", "count": r.count} for r in rows if r.count]
+        except Exception as e:
+            frappe.log_error(f"Error grouping leads by status: {str(e)}")
+
+    proposals_by_status = []
+    if frappe.has_permission("Proposal", "read"):
+        try:
+            rows = frappe.get_all(
+                "Proposal",
+                filters=base_filters,
+                fields=["status", "COUNT(name) as count"],
+                group_by="status",
+            )
+            proposals_by_status = [{"status": r.status or "Draft", "count": r.count} for r in rows if r.count]
+        except Exception as e:
+            frappe.log_error(f"Error grouping proposals by status: {str(e)}")
+
+    categories = []
+    series_leads = []
+    series_hot = []
+    series_contacts = []
+    series_accounts = []
+    series_proposals = []
+
+    today = frappe.utils.getdate(frappe.utils.today())
+    for i in range(6, -1, -1):
+        day = frappe.utils.add_days(today, -i)
+        day_str = str(day)
+        categories.append(day.strftime("%a"))
+        day_filter = {"creation": ["between", [f"{day_str} 00:00:00", f"{day_str} 23:59:59"]]}
+        if has_user_permission:
+            day_filter["owner_name"] = user
+
+        series_leads.append(frappe.db.count("Lead", day_filter) if frappe.has_permission("Lead", "read") else 0)
+        series_hot.append(frappe.db.count("Lead", {**day_filter, "quality": "Hot"}) if frappe.has_permission("Lead", "read") else 0)
+        series_contacts.append(frappe.db.count("Contacts", day_filter) if frappe.has_permission("Contacts", "read") else 0)
+        series_accounts.append(frappe.db.count("Accounts", day_filter) if frappe.has_permission("Accounts", "read") else 0)
+        series_proposals.append(frappe.db.count("Proposal", day_filter) if frappe.has_permission("Proposal", "read") else 0)
+
+    return {
+        "leads": leads,
+        "hot_leads": hot_leads,
+        "contacts": contacts,
+        "accounts": accounts,
+        "proposals": proposals,
+        "leads_by_status": leads_by_status,
+        "proposals_by_status": proposals_by_status,
+        "charts": {
+            "categories": categories,
+            "leads": series_leads,
+            "hot_leads": series_hot,
+            "contacts": series_contacts,
+            "accounts": series_accounts,
+            "proposals": series_proposals,
+        },
+    }
+
+
+@frappe.whitelist()
 def get_telecalling_dashboard_stats(start_date=None, end_date=None):
     """
     Fetch Telecalling dashboard statistics with optional date filter and 7-day trend series:
