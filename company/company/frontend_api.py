@@ -850,7 +850,9 @@ def get_telecalling_calendar_events(start=None, end=None):
     Fetch calendar events for Telecalling dashboard combining Events, Calls, and Meetings.
     """
     user = frappe.session.user
-    has_user_permission = frappe.db.exists("User Permission", {"user": user, "allow": "User"})
+    roles = frappe.get_roles(user)
+    is_admin = user == "Administrator" or "System Manager" in roles
+    has_user_permission = bool(frappe.db.exists("User Permission", {"user": user, "allow": "User"})) or not is_admin
     items = []
 
     try:

@@ -120,10 +120,11 @@ def delete_reminders_and_linked_events(doctype, name):
     )
     for event_name in events:
         frappe.delete_doc(
-            "Event", 
-            event_name, 
-            force=True, 
-            ignore_on_trash=True
+            "Event",
+            event_name,
+            force=True,
+            ignore_permissions=True,
+            ignore_on_trash=True,
         )
 
 

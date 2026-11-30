@@ -58,7 +58,7 @@ class Meeting(Document):
 
         handle_meet_reminder(self)
 
-        if self.has_value_changed("meeting_owner") and self.meeting_owner and self.meeting_owner != frappe.session.user:
+        if not self.flags.in_insert and self.has_value_changed("meeting_owner") and self.meeting_owner and self.meeting_owner != frappe.session.user:
             enqueue_meeting_assignment_chat(self.name, frappe.session.user, self.meeting_owner)
 
         """Update or create Event when Meeting is modified."""
@@ -155,13 +155,15 @@ def send_meeting_assignment_chat(meeting_name, sender_user, receiver_user):
 
         meeting_type_label = doc.get("meeting_type") or "General"
         start_str = format_datetime(doc.get("from"), "dd MMM yyyy, hh:mm a") if doc.get("from") else "Not scheduled"
-        lead_part = f"<br><b>Lead:</b> {doc.lead_name}" if doc.lead_name else ""
+        lead_part = f"<b>Lead:</b> {doc.lead_name}<br>" if doc.lead_name else ""
         content = (
-            f"<b>Meeting Assigned by {sender_name}</b><br>"
+            f"<b>📅 Meeting Assigned</b><br><br>"
+            f"<b>Assigned By:</b> {sender_name}<br>"
             f"<b>Title:</b> {doc.title or doc.name}<br>"
-            f"<b>Type:</b> {meeting_type_label}"
-            f"{lead_part}<br>"
-            f"<b>Time:</b> {start_str}"
+            f"<b>Type:</b> {meeting_type_label}<br>"
+            f"{lead_part}"
+            f"<b>Time:</b> {start_str}<br><br>"
+            f"Please attend and take necessary action."
         )
 
         send(
