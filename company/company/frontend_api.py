@@ -698,6 +698,121 @@ def get_technical_sales_dashboard_stats(start_date=None, end_date=None):
 
 
 @frappe.whitelist()
+def get_tender_dashboard_stats(start_date=None, end_date=None):
+    """
+    Fetch Tender Department dashboard statistics:
+    - to_submit, submitted, won, lost, disqualified
+    - disqualified_list (+ disqualification_reason)
+    - tenders_by_stage, tenders_by_portal
+    - 7-day trend charts
+    """
+    if not frappe.has_permission("Tender", "read"):
+        return {
+            "to_submit": 0,
+            "submitted": 0,
+            "won": 0,
+            "lost": 0,
+            "disqualified": 0,
+            "disqualified_list": [],
+            "tenders_by_stage": [],
+            "tenders_by_portal": [],
+            "charts": {
+                "categories": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                "to_submit": [0, 0, 0, 0, 0, 0, 0],
+                "submitted": [0, 0, 0, 0, 0, 0, 0],
+                "won": [0, 0, 0, 0, 0, 0, 0],
+                "lost": [0, 0, 0, 0, 0, 0, 0],
+                "disqualified": [0, 0, 0, 0, 0, 0, 0],
+            },
+        }
+
+    base_filters = {}
+    if start_date and end_date:
+        base_filters["creation"] = ["between", [start_date, f"{end_date} 23:59:59"]]
+    elif start_date:
+        base_filters["creation"] = [">=", start_date]
+    elif end_date:
+        base_filters["creation"] = ["<=", f"{end_date} 23:59:59"]
+
+    def count_status(status_val):
+        return frappe.db.count("Tender", {**base_filters, "status": status_val})
+
+    to_submit = count_status("To submit")
+    submitted = count_status("Submitted")
+    won = count_status("Won")
+    lost = count_status("Lost")
+    disqualified = count_status("Disqualified")
+
+    disqualified_list = frappe.get_all(
+        "Tender",
+        filters={**base_filters, "status": "Disqualified"},
+        fields=["name", "tender_number", "department_name", "portal", "result_date", "disqualification_reason"],
+        order_by="modified desc",
+        limit_page_length=20,
+    )
+
+    tenders_by_stage = [
+        {"status": r.stage or "Pre-bid meeting", "count": r.count}
+        for r in frappe.get_all(
+            "Tender",
+            filters=base_filters,
+            fields=["stage", "COUNT(name) as count"],
+            group_by="stage",
+        )
+        if r.count
+    ]
+
+    tenders_by_portal = [
+        {"status": r.portal or "Other", "count": r.count}
+        for r in frappe.get_all(
+            "Tender",
+            filters=base_filters,
+            fields=["portal", "COUNT(name) as count"],
+            group_by="portal",
+        )
+        if r.count
+    ]
+
+    categories = []
+    series_to_submit = []
+    series_submitted = []
+    series_won = []
+    series_lost = []
+    series_disqualified = []
+
+    today = frappe.utils.getdate(frappe.utils.today())
+    for i in range(6, -1, -1):
+        day = frappe.utils.add_days(today, -i)
+        day_str = str(day)
+        categories.append(day.strftime("%a"))
+        day_filter = {"creation": ["between", [f"{day_str} 00:00:00", f"{day_str} 23:59:59"]]}
+        series_to_submit.append(frappe.db.count("Tender", {**day_filter, "status": "To submit"}))
+        series_submitted.append(frappe.db.count("Tender", {**day_filter, "status": "Submitted"}))
+        series_won.append(frappe.db.count("Tender", {**day_filter, "status": "Won"}))
+        series_lost.append(frappe.db.count("Tender", {**day_filter, "status": "Lost"}))
+        series_disqualified.append(frappe.db.count("Tender", {**day_filter, "status": "Disqualified"}))
+
+    return {
+        "to_submit": to_submit,
+        "submitted": submitted,
+        "won": won,
+        "lost": lost,
+        "disqualified": disqualified,
+        "disqualified_list": disqualified_list,
+        "tenders_by_stage": tenders_by_stage,
+        "tenders_by_portal": tenders_by_portal,
+        "charts": {
+            "categories": categories,
+            "to_submit": series_to_submit,
+            "submitted": series_submitted,
+            "won": series_won,
+            "lost": series_lost,
+            "disqualified": series_disqualified,
+        },
+    }
+
+
+@frappe.whitelist()
 def get_telecalling_dashboard_stats(start_date=None, end_date=None):
     """
     Fetch Telecalling dashboard statistics with optional date filter and 7-day trend series:
