@@ -9,9 +9,12 @@
         "title",
         "section_break_lezz",
         "project",
+        "parent_task",
+        "weightage",
         "department",
         "fetch_from_department",
         "col_break1",
+        "start_date",
         "due_date",
         "due_time",
         "estimated_time",
@@ -48,12 +51,32 @@
             "in_list_view": 1,
             "in_standard_filter": 1,
             "label": "Project",
-            "options": "Project",
+            "options": "Project Management",
             "reqd": 1
+        },
+        {
+            "fieldname": "parent_task",
+            "fieldtype": "Link",
+            "label": "Parent Task",
+            "options": "Task Manager"
+        },
+        {
+            "default": "0",
+            "fieldname": "weightage",
+            "fieldtype": "Percent",
+            "label": "Weightage (%)"
         },
         {
             "fieldname": "col_break1",
             "fieldtype": "Column Break"
+        },
+        {
+            "default": "Today",
+            "fieldname": "start_date",
+            "fieldtype": "Date",
+            "in_list_view": 1,
+            "label": "Start Date",
+            "reqd": 1
         },
         {
             "fieldname": "due_date",
@@ -241,7 +264,7 @@
             "read": 1,
             "delete": 1,
             "report": 1,
-            "role": "Task Manager",
+            "role": "Project Manager",
             "share": 1,
             "write": 1,
             "select": 1

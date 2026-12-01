@@ -96,6 +96,11 @@
    "read": 1,
    "role": "Employee",
    "select": 1
+  },
+  {
+   "read": 1,
+   "role": "Project Manager",
+   "select": 1
   }
  ],
  "row_format": "Dynamic",

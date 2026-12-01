@@ -102,10 +102,10 @@ class TaskManager(Document):
 
 
 	def get_task_managers_emails(self):
-		"""Get emails of all active users with the 'Task Manager' role."""
+		"""Get emails of all active users with the 'Project Manager' role."""
 		manager_users = frappe.get_all(
 			"Has Role",
-			filters={"role": "Task Manager", "parenttype": "User"},
+			filters={"role": "Project Manager", "parenttype": "User"},
 			pluck="parent"
 		)
 		if not manager_users:
@@ -118,8 +118,20 @@ class TaskManager(Document):
 		return [e for e in emails if e]
 
 
+	def _sync_project_weightage(self, project_name):
+		if not project_name or not frappe.db.exists("Project Management", project_name):
+			return
+		tasks = frappe.get_all(
+			"Task Manager",
+			filters={"project": project_name},
+			fields=["weightage", "parent_task"],
+		)
+		total = sum(float(t.weightage or 0) for t in tasks if not t.parent_task)
+		frappe.db.set_value("Project Management", project_name, "total_weightage", total, update_modified=False)
+
 	def after_insert(self):
 		"""Send notification to all assignees when task is created."""
+		self._sync_project_weightage(self.project)
 		frappe.enqueue(
 			"company.company.doctype.task_manager.task_manager.send_after_insert_notifications",
 			doc_name=self.name,
@@ -131,10 +143,15 @@ class TaskManager(Document):
 
 	def on_update(self):
 		"""Send notifications based on status changes."""
+		self._sync_project_weightage(self.project)
 		frappe.publish_realtime(event="task_manager_updated", message={"name": self.name, "event": "update"})
 		doc_before_save = self.get_doc_before_save()
 		if not doc_before_save:
 			return
+
+		old_project = doc_before_save.get("project")
+		if old_project and old_project != self.project:
+			self._sync_project_weightage(old_project)
 
 		old_status = doc_before_save.get("status")
 		new_status = self.status
@@ -150,6 +167,7 @@ class TaskManager(Document):
 			)
 
 	def on_trash(self):
+		self._sync_project_weightage(self.project)
 		frappe.publish_realtime(event="task_manager_updated", message={"name": self.name, "event": "trash"})
 
 
@@ -163,9 +181,9 @@ class TaskManager(Document):
 				u = row.user or frappe.db.get_value("Employee", row.employee, "user")
 				if u: target_users.add(u)
 
-		# Collect Task Manager role user IDs
+		# Collect Project Manager role user IDs
 		if notify_managers:
-			manager_users = frappe.get_all("Has Role", filters={"role": "Task Manager", "parenttype": "User"}, pluck="parent")
+			manager_users = frappe.get_all("Has Role", filters={"role": "Project Manager", "parenttype": "User"}, pluck="parent")
 			target_users.update(manager_users)
 
 		for user in target_users:
@@ -519,11 +537,11 @@ def reopen_task(task_name, remarks):
 	if doc.status != "Completed":
 		frappe.throw(_("Only Completed tasks can be Reopened."))
 
-	# Check if the caller is Task Manager, HR, or System Manager
-	allowed_roles = ["Task Manager", "HR", "System Manager", "Administrator"]
+	# Check if the caller is Project Manager, HR, or System Manager
+	allowed_roles = ["Project Manager", "HR", "System Manager", "Administrator"]
 	user_roles = frappe.get_roles(frappe.session.user)
 	if not any(r in user_roles for r in allowed_roles):
-		frappe.throw(_("Access denied. Only Task Managers can Reopen a task."))
+		frappe.throw(_("Access denied. Only Project Managers can Reopen a task."))
 
 	if not remarks:
 		frappe.throw(_("Please enter <b>Remarks</b> before reopening the task."))
@@ -666,10 +684,10 @@ def get_my_tasks():
 @frappe.whitelist()
 def get_all_tasks(status=None, assignee=None):
 	"""Return all tasks. HR only."""
-	allowed_roles = ["Task Manager", "System Manager"]
+	allowed_roles = ["Project Manager", "System Manager"]
 	user_roles = frappe.get_roles(frappe.session.user)
 	if not any(r in user_roles for r in allowed_roles):
-		frappe.throw(_("Access denied. Only Task Managers can view all tasks."))
+		frappe.throw(_("Access denied. Only Project Managers can view all tasks."))
 
 	filters = {}
 	if status:
