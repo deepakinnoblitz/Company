@@ -15,6 +15,24 @@ class TaskManager(Document):
 	def validate(self):
 		self.validate_due_date()
 		self.validate_closing_fields()
+		self.validate_weightage()
+
+	def validate_weightage(self):
+		weight = float(self.weightage or 0)
+		if weight < 0 or weight > 100:
+			frappe.throw(_("Weightage must be between 0% and 100%."))
+
+		if self.project:
+			filters = {"project": self.project}
+			if self.name and not self.is_new():
+				filters["name"] = ["!=", self.name]
+			other_tasks = frappe.get_all("Task Manager", filters=filters, fields=["weightage", "parent_task"])
+			other_total = sum(float(t.weightage or 0) for t in other_tasks if not t.parent_task)
+			if not self.parent_task and (other_total + weight) > 100:
+				remaining = max(0, 100 - other_total)
+				frappe.throw(
+					_(f"Total project weightage cannot exceed 100%. Remaining available: {remaining:g}%.")
+				)
 
 	def send_chat_notification(self, sender_email, receiver_email, content):
 		"""Send a chat message via clefincode_chat. Create channel if it doesn't exist."""
