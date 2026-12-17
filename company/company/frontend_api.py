@@ -5159,3 +5159,164 @@ def get_meta_lead_info(lead_id):
     return None
 
 
+@frappe.whitelist()
+def get_hr_recruiter_dashboard_data(filter_type=None, from_date=None, to_date=None):
+    """Fetch HR Recruiter dashboard data: KPIs, interview pipeline, new joiners, and selected/hold/rejected outcomes."""
+    from datetime import timedelta
+    from frappe.utils import getdate, nowdate, add_months, get_first_day, get_last_day
+
+    today_dt = getdate(nowdate())
+    if filter_type == "Last 7 Days":
+        start_date = today_dt - timedelta(days=6)
+        end_date = today_dt
+    elif filter_type == "Last Month":
+        last_month_dt = add_months(today_dt, -1)
+        start_date = getdate(get_first_day(last_month_dt))
+        end_date = getdate(get_last_day(last_month_dt))
+    elif filter_type == "Custom" and from_date and to_date:
+        start_date = getdate(from_date)
+        end_date = getdate(to_date)
+    else:  # Default: This Month
+        start_date = getdate(get_first_day(today_dt))
+        end_date = today_dt
+
+    data = {}
+
+    # 1. KPI Summary
+    try:
+        data["open_job_openings"] = frappe.db.count("Job Opening", {"status": "Open"})
+    except Exception:
+        data["open_job_openings"] = 0
+
+    try:
+        data["total_applicants"] = frappe.db.count("Job Applicant")
+    except Exception:
+        data["total_applicants"] = 0
+
+    try:
+        data["scheduled_interviews"] = frappe.db.count(
+            "Interview",
+            {"overall_status": ["in", ["Scheduled", "Rescheduled", "In Progress"]]},
+        )
+    except Exception:
+        data["scheduled_interviews"] = 0
+
+    try:
+        data["pending_referrals"] = frappe.db.count(
+            "Employee Referral",
+            {"status": "Pending"},
+        )
+    except Exception:
+        data["pending_referrals"] = 0
+
+    try:
+        data["shortlisted_applicants"] = frappe.db.count(
+            "Interview",
+            {"overall_status": "Shortlisted"},
+        )
+    except Exception:
+        data["shortlisted_applicants"] = 0
+
+    # 2. Interview Pipeline (all stages)
+    pipeline_stages = [
+        "Applied",
+        "Screening",
+        "Shortlisted",
+        "Scheduled",
+        "In Progress",
+        "Completed",
+        "Selected",
+        "On Hold",
+        "Rejected",
+    ]
+    pipeline_map = {stage: 0 for stage in pipeline_stages}
+    try:
+        rows = frappe.db.sql(
+            """
+            SELECT overall_status, COUNT(*) as count
+            FROM `tabInterview`
+            WHERE IFNULL(overall_status, '') != ''
+            GROUP BY overall_status
+            """,
+            as_dict=True,
+        )
+        for r in rows:
+            st = r.get("overall_status")
+            if st in pipeline_map:
+                pipeline_map[st] = int(r.get("count") or 0)
+    except Exception:
+        pass
+
+    data["interview_pipeline"] = [
+        {"stage": stage, "count": pipeline_map[stage]} for stage in pipeline_stages
+    ]
+
+    # 3. Upcoming / Active Interviews
+    try:
+        data["upcoming_interviews"] = frappe.db.sql(
+            """
+            SELECT
+                i.name,
+                i.job_applicant,
+                COALESCE(ja.applicant_name, i.job_applicant) AS applicant_name,
+                i.job_applied,
+                i.designation,
+                i.scheduled_on,
+                i.from_time,
+                i.overall_status
+            FROM `tabInterview` i
+            LEFT JOIN `tabJob Applicant` ja ON ja.name = i.job_applicant
+            WHERE i.overall_status IN ('Scheduled', 'Rescheduled', 'In Progress', 'Shortlisted')
+            ORDER BY i.scheduled_on ASC, i.creation DESC
+            LIMIT 15
+            """,
+            as_dict=True,
+        )
+    except Exception:
+        data["upcoming_interviews"] = []
+
+    # 4. Selected, Hold, Rejected Outcomes (from Job Applicant + Interview)
+    try:
+        selected_count = frappe.db.count("Job Applicant", {"status": "Accepted"})
+        hold_count = frappe.db.count("Job Applicant", {"status": "Hold"})
+        rejected_count = frappe.db.count("Job Applicant", {"status": "Rejected"})
+        data["outcomes"] = {
+            "selected": selected_count,
+            "hold": hold_count,
+            "rejected": rejected_count,
+        }
+    except Exception:
+        data["outcomes"] = {"selected": 0, "hold": 0, "rejected": 0}
+
+    try:
+        data["outcome_candidates"] = frappe.db.get_all(
+            "Job Applicant",
+            filters={"status": ["in", ["Accepted", "Hold", "Rejected"]]},
+            fields=["name", "applicant_name", "email_id", "job_title", "status", "modified"],
+            order_by="modified desc",
+            limit=30,
+        )
+    except Exception:
+        data["outcome_candidates"] = []
+
+    # 5. New Joiners
+    try:
+        new_joiners = frappe.db.get_all(
+            "Employee",
+            filters={
+                "status": "Active",
+                "date_of_joining": ["between", [str(start_date), str(end_date)]],
+            },
+            fields=["name", "employee_name", "designation", "department", "date_of_joining"],
+            order_by="date_of_joining desc",
+            limit=20,
+        )
+        data["new_joiners_list"] = new_joiners
+        data["new_joiners_count"] = len(new_joiners)
+    except Exception:
+        data["new_joiners_list"] = []
+        data["new_joiners_count"] = 0
+
+    return data
+
+
