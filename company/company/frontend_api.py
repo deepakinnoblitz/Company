@@ -1696,6 +1696,55 @@ def get_hr_dashboard_data():
     except Exception:
         data["pending_request"] = 0
 
+    # 3.2 Pending Reimbursement Claims Count
+    try:
+        data["pending_reimbursements"] = frappe.db.count("Reimbursement Claim", {
+            "workflow_state": "Pending"
+        })
+    except Exception:
+        data["pending_reimbursements"] = 0
+
+    # 4. Today Present & Absent (Attendance or Daily Log per HRMS Settings)
+    try:
+        settings = frappe.get_doc("HRMS Settings")
+        source = settings.get("weekly_chart_source") or "Attendance"
+    except Exception:
+        source = "Attendance"
+
+    data["attendance_source"] = source
+
+    try:
+        is_holiday = frappe.db.exists(
+            "Holidays",
+            {"holiday_date": today, "is_working_day": 0}
+        )
+    except Exception:
+        is_holiday = False
+
+    data["today_is_holiday"] = bool(is_holiday)
+
+    try:
+        if source == "Attendance":
+            res = frappe.db.sql("""
+                SELECT COUNT(DISTINCT employee)
+                FROM `tabAttendance`
+                WHERE attendance_date = %s
+                AND status IN ('Present', 'Half Day')
+            """, (today,))
+            present_today = int(res[0][0]) if res else 0
+        else:
+            res = frappe.db.sql("""
+                SELECT COUNT(DISTINCT employee)
+                FROM `tabEmployee Session`
+                WHERE login_date = %s
+            """, (today,))
+            present_today = int(res[0][0]) if res else 0
+    except Exception:
+        present_today = 0
+
+    data["present_today"] = present_today
+    data["absent_today"] = 0 if is_holiday else max(0, (data.get("total_employees") or 0) - present_today)
+
     # 5. Today's Leaves
     try:
         # Check Attendance for "On Leave" status or Leave Application for approved leaves today
