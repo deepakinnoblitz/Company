@@ -79,6 +79,22 @@ def preview_salary_slip(employee, start_date, end_date):
     present_threshold = flt(settings.salary_slip_present_threshold) or 5.0
     half_day_threshold = flt(settings.salary_slip_half_day_threshold) or 3.0
     absent_threshold = flt(settings.salary_slip_absent_threshold) or 3.0
+    wfh_salary_percentage = flt(
+        settings.get("wfh_salary_percentage")
+        if settings.get("wfh_salary_percentage") is not None
+        else 60.0
+    )
+    enable_extra_work_pay = int(
+        settings.get("enable_extra_work_pay")
+        if settings.get("enable_extra_work_pay") is not None
+        else 1
+    )
+    extra_work_multiplier = flt(settings.get("extra_work_multiplier") or 1.0)
+    enable_sandwich_leave = int(
+        settings.get("enable_sandwich_leave")
+        if settings.get("enable_sandwich_leave") is not None
+        else 1
+    )
 
     # 1. Fetch Employee Details
     emp = frappe.get_doc("Employee", employee)
@@ -137,6 +153,18 @@ def preview_salary_slip(employee, start_date, end_date):
         fields=["from_date", "to_date", "leave_type", "half_day"]
     )
     
+    # 3.2. Fetch Approved WFH Attendance
+    wfh_records = frappe.get_all(
+        "WFH Attendance",
+        filters={
+            "employee": emp.name,
+            "workflow_state": "Approved",
+            "date": ["between", [start_date, end_date]],
+        },
+        fields=["date", "total_hours"],
+    )
+    wfh_dates = {getdate(w["date"]) for w in wfh_records if w.get("date")}
+
     # Cache Leave Type "is_paid" status
     leave_types = frappe.get_all("Leave Type", fields=["name", "is_paid"])
     is_paid_map = {lt.name: flt(lt.is_paid) for lt in leave_types}
@@ -169,17 +197,22 @@ def preview_salary_slip(employee, start_date, end_date):
     total_leave_days = 0
     half_day_count = 0
     physical_attendance_days = 0
+    wfh_days = 0.0
+    extra_work_days = 0.0
+    sandwich_leave_days = 0.0
 
     days_breakdown = []
+    day_flags = []
     for i in range(total_days):
         single_day_date = start_date + timedelta(days=i)
-        
+
         # --- DAY CALCULATION START ---
-        is_holiday = single_day_date in holiday_dates
+        is_weekend = single_day_date.weekday() in (5, 6)
+        is_holiday = (single_day_date in holiday_dates) or is_weekend
         day_leave = next((l for l in leave_applications if l.from_date <= single_day_date <= l.to_date), None)
         day_hours = 0
         day_attendance = None
-        
+
         if calc_source == "Daily Log":
             day_hours = sum(flt(s["total_work_hours"]) for s in daily_sessions if getdate(s["login_date"]) == single_day_date)
         elif calc_source == "Attendance":
@@ -199,95 +232,191 @@ def preview_salary_slip(employee, start_date, end_date):
             elif day_attendance["status"] == "Half Day":
                 physical_val = 0.5
                 half_day_count += 1
-            
+
+        # Extra Work on non-working Sat/Sun/Holiday
+        is_extra_work = is_holiday and physical_val > 0
+        if is_extra_work:
+            extra_work_days += physical_val
+
+        # WFH Recognition (approved WFH on working day without physical attendance)
+        is_wfh = (not is_holiday) and (single_day_date in wfh_dates) and physical_val == 0 and not day_leave
+        wfh_weight = (wfh_salary_percentage / 100.0) if is_wfh else 0.0
+        if is_wfh:
+            wfh_days += 1.0
+
         # Determine Holiday Recognition
         holiday_val = 0
         if is_holiday and physical_val < 1.0:
             if holiday_handling == "Include in Working Days":
                 holiday_val = 1.0 - physical_val
 
-        # Determine Leave Recognition (only use if physical_val + holiday_val < 1.0)
+        # Determine Leave Recognition (only use if physical_val + holiday_val + wfh < 1.0)
         leave_val = 0
         is_paid_leave = False
-        if day_leave and (physical_val + holiday_val) < 1.0:
+        if day_leave and (physical_val + holiday_val) < 1.0 and not is_wfh:
             leave_unit = 0.5 if flt(day_leave.half_day) else 1.0
             if leave_unit == 0.5:
                 half_day_count += 1
             leave_val = min(leave_unit, 1.0 - (physical_val + holiday_val))
-            is_paid_leave = is_paid_map.get(day_leave.leave_type, 1)
+            is_paid_leave = bool(is_paid_map.get(day_leave.leave_type, 1))
 
-        # Update Counters
         physical_attendance_days += physical_val
-        
-        # Diagnostic tracking
+
         components = []
-        if physical_val > 0:
-            components.append(f"Work ({physical_val})")
-        if leave_val > 0:
-            components.append(f"{'Paid' if is_paid_leave else 'Unpaid'} Leave ({leave_val})")
-        if holiday_val > 0:
-            components.append("Holiday" if holiday_val >= 1.0 else f"Holiday ({holiday_val})")
-            
-        absent_val = round(max(0.0, 1.0 - (physical_val + leave_val + holiday_val)), 2)
-        if absent_val > 0:
+        classified_as = "Absent"
+        pay_weight = 0.0
+        if is_extra_work:
+            components.append(f"Extra Work ({physical_val})")
+            classified_as = "Extra Work (Sat/Sun)"
+            pay_weight = 1.0 + (physical_val * extra_work_multiplier if enable_extra_work_pay else 0.0)
+        elif is_wfh:
+            components.append(f"WFH ({int(wfh_salary_percentage)}%)")
+            classified_as = f"WFH ({int(wfh_salary_percentage)}%)"
+            pay_weight = wfh_weight
+        else:
+            if physical_val > 0:
+                components.append(f"Work ({physical_val})")
+                classified_as = "Present" if physical_val >= 1.0 else "Half Day"
+                pay_weight = physical_val
+            if leave_val > 0:
+                components.append(f"{'Paid' if is_paid_leave else 'Unpaid'} Leave ({leave_val})")
+                if is_paid_leave:
+                    classified_as = "Paid Leave"
+                    pay_weight += leave_val
+                else:
+                    classified_as = "Unpaid Leave"
+            if holiday_val > 0:
+                components.append("Holiday" if holiday_val >= 1.0 else f"Holiday ({holiday_val})")
+                if physical_val == 0 and leave_val == 0:
+                    classified_as = "Holiday"
+                    pay_weight = holiday_val
+
+        absent_val = round(max(0.0, 1.0 - (physical_val + leave_val + holiday_val + (1.0 if is_wfh else 0.0))), 2)
+        if absent_val > 0 and not is_wfh:
             components.append(f"Absent ({absent_val})" if absent_val < 1.0 else "Absent")
-            
+
         day_status = " + ".join(components) if components else "Absent"
-        
+        is_unpaid_or_absent_working = (not is_holiday) and (not is_wfh) and (
+            (absent_val >= 1.0) or (leave_val > 0 and not is_paid_leave)
+        )
+
+        day_flags.append({
+            "is_holiday": is_holiday,
+            "is_absent_or_unpaid": is_unpaid_or_absent_working,
+            "holiday_val": holiday_val,
+        })
+
         days_breakdown.append({
             "date": single_day_date.strftime("%Y-%m-%d"),
+            "day": single_day_date.strftime("%a"),
+            "is_holiday": is_holiday,
+            "is_weekend": is_weekend,
+            "raw_status": day_attendance["status"] if day_attendance else (f"{round(day_hours, 2)}h" if calc_source == "Daily Log" else day_status),
+            "classified_as": classified_as,
+            "pay_weight": round(pay_weight, 2),
             "status": day_status,
-            "hours": round(day_hours, 2)
+            "hours": round(day_hours, 2),
         })
-        
-        # Present Days = Work + Paid Leave + Holiday
-        present_days += physical_val
+
+        present_days += physical_val + (wfh_weight if is_wfh else 0.0)
         if is_paid_leave:
             present_days += leave_val
             paid_leave_days += leave_val
-        else:
-            # Unpaid leaves count as absent/LOP
+        elif leave_val > 0:
             absent_days += leave_val
             total_leave_days += leave_val
-            
+
         present_days += holiday_val
 
-        # If still gaps, it's just pure Absence
-        day_total = physical_val + leave_val + holiday_val
+        day_total = physical_val + leave_val + holiday_val + (1.0 if is_wfh else 0.0)
         if day_total < 1.0:
-            gap = 1.0 - day_total
-            absent_days += gap
-            # total_leave_days += gap # Removed: Absence is not a Leave Application
+            absent_days += (1.0 - day_total)
         # --- DAY CALCULATION END ---
 
-    # 5. Calculate Earnings & Deductions
-    unpaid_leave_days = total_leave_days - paid_leave_days
-    
-    period_factor = (total_days / month_working_days) if month_working_days else 1.0
+    # Sandwich Leave Deduction: non-working holiday/weekend blocks bounded on both sides by Absent/Unpaid Leave
+    if enable_sandwich_leave and total_days >= 3:
+        idx = 0
+        while idx < total_days:
+            if day_flags[idx]["is_holiday"]:
+                block_start = idx
+                while idx < total_days and day_flags[idx]["is_holiday"]:
+                    idx += 1
+                block_end = idx - 1
+                has_left_absent = block_start > 0 and day_flags[block_start - 1]["is_absent_or_unpaid"]
+                has_right_absent = idx < total_days and day_flags[idx]["is_absent_or_unpaid"]
+                if has_left_absent and has_right_absent:
+                    for b_i in range(block_start, block_end + 1):
+                        sandwich_leave_days += 1.0
+                        if day_flags[b_i]["holiday_val"] > 0:
+                            present_days = max(0.0, present_days - day_flags[b_i]["holiday_val"])
+                        absent_days += 1.0
+                        days_breakdown[b_i]["classified_as"] = "Sandwich LOP"
+                        days_breakdown[b_i]["status"] = "Sandwich Leave Deduction"
+                        days_breakdown[b_i]["pay_weight"] = 0.0
+            else:
+                idx += 1
 
-    # Use the new dynamic totals from employee doc
+    # 5. Calculate Earnings & Deductions (Standard vs Earned)
+    import json
+
+    unpaid_leave_days = total_leave_days - paid_leave_days
     gross_pay = flt(emp.total_earnings)
-    base_deductions = flt(emp.total_deductions)
-    
-    # Calculate individual components based on the period factor (Proration)
+    daily_rate = (gross_pay / month_working_days) if month_working_days else 0.0
+
+    wfh_unpaid_equiv = wfh_days * (1.0 - (wfh_salary_percentage / 100.0))
+    wfh_deduction_amount = round(wfh_unpaid_equiv * daily_rate, 2)
+    sandwich_deduction_amount = round(sandwich_leave_days * daily_rate, 2)
+    effective_lop_days = absent_days + wfh_unpaid_equiv
+    lop_amount = round(effective_lop_days * daily_rate, 2)
+
+    earned_ratio = max(0.0, (total_days - effective_lop_days) / month_working_days) if month_working_days else 1.0
+
+    standard_earnings = []
     prorated_earnings = []
     for e in emp.earnings:
         item = e.as_dict()
-        item["amount"] = flt(e.amount) * period_factor
+        std_amt = flt(e.amount)
+        standard_earnings.append({"component_name": e.component_name, "standard_amount": std_amt})
+        item["amount"] = round(std_amt * earned_ratio, 2)
         prorated_earnings.append(item)
 
+    extra_work_amount = 0.0
+    if enable_extra_work_pay and extra_work_days > 0:
+        extra_work_amount = round(extra_work_days * daily_rate * extra_work_multiplier, 2)
+        prorated_earnings.append({
+            "component_name": "Extra Work Pay",
+            "type": "Earning",
+            "amount": extra_work_amount,
+        })
+
+    standard_deductions = []
     prorated_deductions = []
+    period_factor = (total_days / month_working_days) if month_working_days else 1.0
     for d in emp.deductions:
         item = d.as_dict()
-        item["amount"] = flt(d.amount) * period_factor
+        std_amt = flt(d.amount)
+        standard_deductions.append({"component_name": d.component_name, "standard_amount": std_amt})
+        item["amount"] = round(std_amt * period_factor, 2)
         prorated_deductions.append(item)
 
-    # LOP is applied on top for any absent/unpaid days within the period
-    lop_amount = gross_pay * (absent_days / month_working_days) if month_working_days else 0
-    
-    grand_gross_pay = sum(flt(e["amount"]) for e in prorated_earnings)
-    total_deductions = sum(flt(d["amount"]) for d in prorated_deductions) + lop_amount
-    grand_net_pay = grand_gross_pay - total_deductions
+    grand_gross_pay = round(sum(flt(e["amount"]) for e in prorated_earnings), 2)
+    total_deductions = round(sum(flt(d["amount"]) for d in prorated_deductions), 2)
+    grand_net_pay = round(grand_gross_pay - total_deductions, 2)
+
+    settings_snapshot_obj = {
+        "calc_source": calc_source,
+        "holiday_handling": holiday_handling,
+        "present_threshold": present_threshold,
+        "half_day_threshold": half_day_threshold,
+        "absent_threshold": absent_threshold,
+        "wfh_salary_percentage": wfh_salary_percentage,
+        "enable_extra_work_pay": enable_extra_work_pay,
+        "extra_work_multiplier": extra_work_multiplier,
+        "enable_sandwich_leave": enable_sandwich_leave,
+        "standard_gross_pay": round(gross_pay, 2),
+        "standard_earnings": standard_earnings,
+        "standard_deductions": standard_deductions,
+    }
 
     res = {
         "employee": emp.name,
@@ -303,26 +432,40 @@ def preview_salary_slip(employee, start_date, end_date):
         "pay_period_end": end_date,
         "no_of_leave": total_leave_days,
         "no_of_paid_leave": paid_leave_days,
-        "gross_pay": grand_gross_pay, # Prorated Gross for the period
+        "standard_gross_pay": round(gross_pay, 2),
+        "standard_earnings": standard_earnings,
+        "standard_deductions": standard_deductions,
+        "gross_pay": grand_gross_pay,
         "grand_gross_pay": grand_gross_pay,
         "net_pay": grand_net_pay,
         "grand_net_pay": grand_net_pay,
         "total_deduction": total_deductions,
         "total_working_days": month_working_days,
         "lop": lop_amount,
-        "lop_days": absent_days,
+        "lop_days": round(effective_lop_days, 2),
+        "wfh_days": round(wfh_days, 2),
+        "wfh_deduction_amount": wfh_deduction_amount,
+        "extra_work_days": round(extra_work_days, 2),
+        "extra_work_amount": extra_work_amount,
+        "sandwich_leave_days": round(sandwich_leave_days, 2),
+        "sandwich_deduction_amount": sandwich_deduction_amount,
+        "wfh_salary_percentage": wfh_salary_percentage,
+        "enable_extra_work_pay": enable_extra_work_pay,
+        "extra_work_multiplier": extra_work_multiplier,
+        "enable_sandwich_leave": enable_sandwich_leave,
+        "settings_snapshot": json.dumps(settings_snapshot_obj),
+        "attendance_snapshot": json.dumps(days_breakdown),
         "earnings": prorated_earnings,
         "deductions": prorated_deductions,
-        # Detailed Breakdown Fields
         "total_days_in_period": total_days,
         "holiday_count": len(holiday_dates),
-        "actual_present_days": present_days,
-        "physical_attendance_days": physical_attendance_days,
+        "actual_present_days": round(present_days, 2),
+        "physical_attendance_days": round(physical_attendance_days, 2),
         "unpaid_leave_days": unpaid_leave_days,
         "half_day_count": half_day_count,
         "calc_source": calc_source,
         "holiday_handling": holiday_handling,
-        "days_breakdown": days_breakdown
+        "days_breakdown": days_breakdown,
     }
 
     res.update({
@@ -390,6 +533,47 @@ def get_salary_slip_with_details(name):
                     frappe.get_traceback(),
                     "Salary Slip - Invalid Bank Account"
                 )
+
+    # If a frozen snapshot already exists on the saved Salary Slip, use it directly
+    import json
+    if getattr(doc, "settings_snapshot", None):
+        try:
+            snap = json.loads(doc.settings_snapshot)
+            res["standard_gross_pay"] = snap.get("standard_gross_pay", 0)
+            res["standard_earnings"] = snap.get("standard_earnings", [])
+            res["standard_deductions"] = snap.get("standard_deductions", [])
+            res["calc_source"] = res.get("calc_source") or snap.get("calc_source")
+            res["holiday_handling"] = res.get("holiday_handling") or snap.get("holiday_handling")
+            res["wfh_salary_percentage"] = res.get("wfh_salary_percentage") or snap.get("wfh_salary_percentage", 60)
+            res["settings_snapshot_data"] = snap
+        except Exception:
+            pass
+    elif doc.employee:
+        try:
+            emp_doc = frappe.get_doc("Employee", doc.employee)
+            res["standard_gross_pay"] = round(flt(emp_doc.total_earnings), 2)
+            res["standard_earnings"] = [
+                {"component_name": e.component_name, "standard_amount": flt(e.amount)}
+                for e in emp_doc.earnings
+            ]
+            res["standard_deductions"] = [
+                {"component_name": d.component_name, "standard_amount": flt(d.amount)}
+                for d in emp_doc.deductions
+            ]
+        except Exception:
+            pass
+
+    if not res.get("grand_gross_pay"):
+        res["grand_gross_pay"] = res.get("gross_pay", 0)
+    if not res.get("grand_net_pay"):
+        res["grand_net_pay"] = res.get("net_pay", 0)
+
+    if getattr(doc, "attendance_snapshot", None):
+        try:
+            res["days_breakdown"] = json.loads(doc.attendance_snapshot)
+            return res
+        except Exception:
+            pass
 
     # ── Days Breakdown (mirrors preview_salary_slip) ──────────────────────────
     start_date = getdate(doc.pay_period_start)
@@ -605,6 +789,18 @@ def generate_salary_slips_from_employee(year=None, month=None, employees=None, s
                 "total_working_days": data["total_working_days"],
                 "lop": data["lop"],
                 "lop_days": data["lop_days"],
+                "wfh_days": data.get("wfh_days", 0),
+                "wfh_deduction_amount": data.get("wfh_deduction_amount", 0),
+                "extra_work_days": data.get("extra_work_days", 0),
+                "extra_work_amount": data.get("extra_work_amount", 0),
+                "sandwich_leave_days": data.get("sandwich_leave_days", 0),
+                "sandwich_deduction_amount": data.get("sandwich_deduction_amount", 0),
+                "wfh_salary_percentage": data.get("wfh_salary_percentage", 60),
+                "enable_extra_work_pay": data.get("enable_extra_work_pay", 1),
+                "extra_work_multiplier": data.get("extra_work_multiplier", 1.0),
+                "enable_sandwich_leave": data.get("enable_sandwich_leave", 1),
+                "settings_snapshot": data.get("settings_snapshot"),
+                "attendance_snapshot": data.get("attendance_snapshot"),
                 "status": "Draft"
             })
 
@@ -636,3 +832,79 @@ def submit_salary_slip(name):
         frappe.throw(_("Draft salary slip not found with ID: {0}").format(name))
     doc.submit()
     return doc.as_dict()
+
+
+@frappe.whitelist()
+def get_whole_salary_sheet(year=None, month=None, department=None):
+    """Return company-wide monthly salary sheet across all Active employees."""
+    import json
+
+    today_dt = getdate(today())
+    year = int(year or today_dt.year)
+    month = int(month or today_dt.month)
+
+    start_date = getdate(f"{year}-{month:02d}-01")
+    end_date = getdate(f"{year}-{month:02d}-{monthrange(year, month)[1]}")
+
+    filters = {"status": "Active"}
+    if department and department != "all":
+        filters["department"] = department
+
+    employees = frappe.get_all(
+        "Employee",
+        filters=filters,
+        fields=["name", "employee_id", "employee_name", "department", "designation"],
+        order_by="employee_name asc",
+    )
+
+    rows = []
+    for emp in employees:
+        existing_slip = frappe.db.get_value(
+            "Salary Slip",
+            {
+                "employee": emp.name,
+                "pay_period_start": start_date,
+                "pay_period_end": end_date,
+            },
+            ["name", "docstatus"],
+            as_dict=True,
+        )
+        if existing_slip:
+            slip_data = get_salary_slip_with_details(existing_slip.name)
+            slip_status = "Submitted" if existing_slip.docstatus == 1 else "Draft"
+            slip_name = existing_slip.name
+        else:
+            slip_data = preview_salary_slip(emp.name, start_date, end_date)
+            slip_status = "Pending"
+            slip_name = None
+
+        rows.append({
+            "employee": emp.name,
+            "employee_id": emp.employee_id or emp.name,
+            "employee_name": emp.employee_name,
+            "department": emp.department or "-",
+            "designation": emp.designation or "-",
+            "slip_name": slip_name,
+            "slip_status": slip_status,
+            "total_working_days": flt(slip_data.get("total_working_days")),
+            "actual_present_days": flt(slip_data.get("actual_present_days")),
+            "wfh_days": flt(slip_data.get("wfh_days")),
+            "extra_work_days": flt(slip_data.get("extra_work_days")),
+            "no_of_paid_leave": flt(slip_data.get("no_of_paid_leave")),
+            "sandwich_leave_days": flt(slip_data.get("sandwich_leave_days")),
+            "lop_days": flt(slip_data.get("lop_days")),
+            "standard_gross_pay": flt(slip_data.get("standard_gross_pay") or slip_data.get("gross_pay")),
+            "gross_pay": flt(slip_data.get("grand_gross_pay") or slip_data.get("gross_pay")),
+            "extra_work_amount": flt(slip_data.get("extra_work_amount")),
+            "total_deduction": flt(slip_data.get("total_deduction")),
+            "net_pay": flt(slip_data.get("grand_net_pay") or slip_data.get("net_pay")),
+            "preview_data": slip_data,
+        })
+
+    return {
+        "year": year,
+        "month": month,
+        "start_date": str(start_date),
+        "end_date": str(end_date),
+        "rows": rows,
+    }
