@@ -42,6 +42,22 @@ class HRDocumentGeneration(Document):
 		# Auto set document type from category
 		self.document_type = template.category or ""
 
+		# Gate Offer Letter generation while employee is in probation or Probation Not OK
+		doc_label = f"{template.template_name or ''} {template.category or ''}".lower()
+		if "offer letter" in doc_label:
+			emp = frappe.db.get_value(
+				"Employee",
+				self.employee,
+				["probation_status", "skip_probation"],
+				as_dict=True,
+			)
+			if emp and not emp.skip_probation and (emp.probation_status or "In Probation") != "Probation OK":
+				frappe.throw(
+					_("Offer Letter cannot be generated while employee probation status is '{0}'. Confirm 'Probation OK' first.").format(
+						emp.probation_status or "In Probation"
+					)
+				)
+
 	def auto_populate_details(self):
 		if not self.generated_by:
 			self.generated_by = frappe.session.user

@@ -1798,6 +1798,198 @@ def get_hr_dashboard_data():
     return data
 
 
+
+def _get_probation_settings_values():
+    default_months = int(
+        frappe.db.get_single_value("HRMS Settings", "default_probation_months") or 3
+    )
+    max_warnings = int(
+        frappe.db.get_single_value("HRMS Settings", "max_probation_warnings") or 3
+    )
+    return {
+        "default_probation_months": max(1, default_months),
+        "max_probation_warnings": max(1, max_warnings),
+    }
+
+
+@frappe.whitelist()
+def get_employee_probation_details(employee):
+    """Fetch probation status, dynamic settings, and monthly reviews for an employee."""
+    if not employee:
+        frappe.throw(_("Employee is required"))
+
+    settings = _get_probation_settings_values()
+    emp = frappe.db.get_value(
+        "Employee",
+        employee,
+        [
+            "name",
+            "employee_name",
+            "date_of_joining",
+            "skip_probation",
+            "probation_status",
+            "probation_end_date",
+            "probation_confirmed_date",
+            "warning_count",
+            "status",
+            "email",
+            "personal_email",
+        ],
+        as_dict=True,
+    )
+    if not emp:
+        frappe.throw(_("Employee not found"))
+
+    computed_end_date = emp.probation_end_date
+    if not computed_end_date and emp.date_of_joining and not emp.skip_probation:
+        computed_end_date = str(
+            add_months(getdate(emp.date_of_joining), settings["default_probation_months"])
+        )
+
+    reviews = frappe.get_all(
+        "Probation Review",
+        filters={"employee": employee},
+        fields=[
+            "name",
+            "review_month",
+            "review_date",
+            "reviewer",
+            "performance_rating",
+            "review_outcome",
+            "warning_issued",
+            "warning_remarks",
+            "remarks",
+        ],
+        order_by="review_month asc, creation asc",
+    )
+
+    return {
+        "settings": settings,
+        "employee": {
+            "name": emp.name,
+            "employee_name": emp.employee_name,
+            "date_of_joining": str(emp.date_of_joining) if emp.date_of_joining else None,
+            "skip_probation": int(emp.skip_probation or 0),
+            "probation_status": emp.probation_status or ("Probation OK" if emp.skip_probation else "In Probation"),
+            "probation_end_date": str(computed_end_date) if computed_end_date else None,
+            "probation_confirmed_date": str(emp.probation_confirmed_date) if emp.probation_confirmed_date else None,
+            "warning_count": int(emp.warning_count or 0),
+            "status": emp.status,
+            "email": emp.email or emp.personal_email or "",
+        },
+        "reviews": reviews,
+    }
+
+
+@frappe.whitelist()
+def save_probation_review(
+    employee,
+    review_month,
+    review_date=None,
+    performance_rating="Meets Expectations",
+    review_outcome="Satisfactory",
+    warning_issued=0,
+    warning_remarks="",
+    remarks="",
+):
+    """Create a monthly probation review and update warning count / probation status."""
+    settings = _get_probation_settings_values()
+    month_num = int(review_month)
+    if month_num < 1 or month_num > settings["default_probation_months"]:
+        frappe.throw(
+            _("Review Month must be between 1 and {0}.").format(settings["default_probation_months"])
+        )
+
+    if frappe.db.exists("Probation Review", {"employee": employee, "review_month": month_num}):
+        frappe.throw(_("A review for Month {0} already exists for this employee.").format(month_num))
+
+    is_warning = int(warning_issued or 0)
+    current_warnings = frappe.db.count("Probation Review", {"employee": employee, "warning_issued": 1})
+    if is_warning and current_warnings >= settings["max_probation_warnings"]:
+        frappe.throw(
+            _("Maximum {0} warnings allowed during probation.").format(settings["max_probation_warnings"])
+        )
+
+    doc = frappe.get_doc(
+        {
+            "doctype": "Probation Review",
+            "employee": employee,
+            "review_month": month_num,
+            "review_date": review_date or today(),
+            "reviewer": frappe.session.user,
+            "performance_rating": performance_rating,
+            "review_outcome": review_outcome,
+            "warning_issued": is_warning,
+            "warning_remarks": warning_remarks,
+            "remarks": remarks,
+        }
+    )
+    doc.insert(ignore_permissions=True)
+
+    new_warning_count = current_warnings + (1 if is_warning else 0)
+    frappe.db.set_value("Employee", employee, "warning_count", new_warning_count)
+
+    if review_outcome == "Probation Not OK":
+        frappe.db.set_value("Employee", employee, "probation_status", "Probation Not OK")
+
+    frappe.db.commit()
+    return {"name": doc.name, "warning_count": new_warning_count}
+
+
+@frappe.whitelist()
+def confirm_probation_ok(employee, send_mail=0, email_template=None, custom_subject=None):
+    """Mark employee Probation OK and optionally send a manual template-based confirmation email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+
+    frappe.db.set_value(
+        "Employee",
+        employee,
+        {
+            "probation_status": "Probation OK",
+            "probation_confirmed_date": today(),
+        },
+    )
+
+    mail_sent = False
+    if int(send_mail or 0) == 1:
+        emp_doc = frappe.get_doc("Employee", employee)
+        recipient = emp_doc.email or emp_doc.personal_email
+        if not recipient:
+            frappe.throw(_("Employee does not have an email address configured."))
+        if not email_template:
+            frappe.throw(_("Please select an Email Template to send the confirmation email."))
+
+        tpl = frappe.get_doc("Email Template", email_template)
+        subject = custom_subject or frappe.render_template(tpl.subject or "Probation Confirmation", {"doc": emp_doc})
+        message = frappe.render_template(tpl.response_html or tpl.response or "", {"doc": emp_doc})
+        frappe.sendmail(recipients=[recipient], subject=subject, message=message)
+        mail_sent = True
+
+    frappe.db.commit()
+    return {"probation_status": "Probation OK", "mail_sent": mail_sent}
+
+
+@frappe.whitelist()
+def mark_probation_not_ok_and_exit(employee, new_status="Left", relieving_date=None):
+    """Mark employee Probation Not OK and update status to Left/Terminated with no automated email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+    if new_status not in ("Left", "Terminated"):
+        frappe.throw(_("Status must be Left or Terminated."))
+
+    updates = {
+        "probation_status": "Probation Not OK",
+        "status": new_status,
+    }
+    if frappe.db.has_column("Employee", "relieving_date"):
+        updates["relieving_date"] = relieving_date or today()
+
+    frappe.db.set_value("Employee", employee, updates)
+    frappe.db.commit()
+    return {"probation_status": "Probation Not OK", "status": new_status}
+
+
 @frappe.whitelist()
 def convert_estimation_to_invoice(estimation):
     if not estimation:
@@ -2125,6 +2317,198 @@ def get_sales_dashboard_data(start_date=None, end_date=None):
         }
 
     return data
+
+
+
+def _get_probation_settings_values():
+    default_months = int(
+        frappe.db.get_single_value("HRMS Settings", "default_probation_months") or 3
+    )
+    max_warnings = int(
+        frappe.db.get_single_value("HRMS Settings", "max_probation_warnings") or 3
+    )
+    return {
+        "default_probation_months": max(1, default_months),
+        "max_probation_warnings": max(1, max_warnings),
+    }
+
+
+@frappe.whitelist()
+def get_employee_probation_details(employee):
+    """Fetch probation status, dynamic settings, and monthly reviews for an employee."""
+    if not employee:
+        frappe.throw(_("Employee is required"))
+
+    settings = _get_probation_settings_values()
+    emp = frappe.db.get_value(
+        "Employee",
+        employee,
+        [
+            "name",
+            "employee_name",
+            "date_of_joining",
+            "skip_probation",
+            "probation_status",
+            "probation_end_date",
+            "probation_confirmed_date",
+            "warning_count",
+            "status",
+            "email",
+            "personal_email",
+        ],
+        as_dict=True,
+    )
+    if not emp:
+        frappe.throw(_("Employee not found"))
+
+    computed_end_date = emp.probation_end_date
+    if not computed_end_date and emp.date_of_joining and not emp.skip_probation:
+        computed_end_date = str(
+            add_months(getdate(emp.date_of_joining), settings["default_probation_months"])
+        )
+
+    reviews = frappe.get_all(
+        "Probation Review",
+        filters={"employee": employee},
+        fields=[
+            "name",
+            "review_month",
+            "review_date",
+            "reviewer",
+            "performance_rating",
+            "review_outcome",
+            "warning_issued",
+            "warning_remarks",
+            "remarks",
+        ],
+        order_by="review_month asc, creation asc",
+    )
+
+    return {
+        "settings": settings,
+        "employee": {
+            "name": emp.name,
+            "employee_name": emp.employee_name,
+            "date_of_joining": str(emp.date_of_joining) if emp.date_of_joining else None,
+            "skip_probation": int(emp.skip_probation or 0),
+            "probation_status": emp.probation_status or ("Probation OK" if emp.skip_probation else "In Probation"),
+            "probation_end_date": str(computed_end_date) if computed_end_date else None,
+            "probation_confirmed_date": str(emp.probation_confirmed_date) if emp.probation_confirmed_date else None,
+            "warning_count": int(emp.warning_count or 0),
+            "status": emp.status,
+            "email": emp.email or emp.personal_email or "",
+        },
+        "reviews": reviews,
+    }
+
+
+@frappe.whitelist()
+def save_probation_review(
+    employee,
+    review_month,
+    review_date=None,
+    performance_rating="Meets Expectations",
+    review_outcome="Satisfactory",
+    warning_issued=0,
+    warning_remarks="",
+    remarks="",
+):
+    """Create a monthly probation review and update warning count / probation status."""
+    settings = _get_probation_settings_values()
+    month_num = int(review_month)
+    if month_num < 1 or month_num > settings["default_probation_months"]:
+        frappe.throw(
+            _("Review Month must be between 1 and {0}.").format(settings["default_probation_months"])
+        )
+
+    if frappe.db.exists("Probation Review", {"employee": employee, "review_month": month_num}):
+        frappe.throw(_("A review for Month {0} already exists for this employee.").format(month_num))
+
+    is_warning = int(warning_issued or 0)
+    current_warnings = frappe.db.count("Probation Review", {"employee": employee, "warning_issued": 1})
+    if is_warning and current_warnings >= settings["max_probation_warnings"]:
+        frappe.throw(
+            _("Maximum {0} warnings allowed during probation.").format(settings["max_probation_warnings"])
+        )
+
+    doc = frappe.get_doc(
+        {
+            "doctype": "Probation Review",
+            "employee": employee,
+            "review_month": month_num,
+            "review_date": review_date or today(),
+            "reviewer": frappe.session.user,
+            "performance_rating": performance_rating,
+            "review_outcome": review_outcome,
+            "warning_issued": is_warning,
+            "warning_remarks": warning_remarks,
+            "remarks": remarks,
+        }
+    )
+    doc.insert(ignore_permissions=True)
+
+    new_warning_count = current_warnings + (1 if is_warning else 0)
+    frappe.db.set_value("Employee", employee, "warning_count", new_warning_count)
+
+    if review_outcome == "Probation Not OK":
+        frappe.db.set_value("Employee", employee, "probation_status", "Probation Not OK")
+
+    frappe.db.commit()
+    return {"name": doc.name, "warning_count": new_warning_count}
+
+
+@frappe.whitelist()
+def confirm_probation_ok(employee, send_mail=0, email_template=None, custom_subject=None):
+    """Mark employee Probation OK and optionally send a manual template-based confirmation email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+
+    frappe.db.set_value(
+        "Employee",
+        employee,
+        {
+            "probation_status": "Probation OK",
+            "probation_confirmed_date": today(),
+        },
+    )
+
+    mail_sent = False
+    if int(send_mail or 0) == 1:
+        emp_doc = frappe.get_doc("Employee", employee)
+        recipient = emp_doc.email or emp_doc.personal_email
+        if not recipient:
+            frappe.throw(_("Employee does not have an email address configured."))
+        if not email_template:
+            frappe.throw(_("Please select an Email Template to send the confirmation email."))
+
+        tpl = frappe.get_doc("Email Template", email_template)
+        subject = custom_subject or frappe.render_template(tpl.subject or "Probation Confirmation", {"doc": emp_doc})
+        message = frappe.render_template(tpl.response_html or tpl.response or "", {"doc": emp_doc})
+        frappe.sendmail(recipients=[recipient], subject=subject, message=message)
+        mail_sent = True
+
+    frappe.db.commit()
+    return {"probation_status": "Probation OK", "mail_sent": mail_sent}
+
+
+@frappe.whitelist()
+def mark_probation_not_ok_and_exit(employee, new_status="Left", relieving_date=None):
+    """Mark employee Probation Not OK and update status to Left/Terminated with no automated email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+    if new_status not in ("Left", "Terminated"):
+        frappe.throw(_("Status must be Left or Terminated."))
+
+    updates = {
+        "probation_status": "Probation Not OK",
+        "status": new_status,
+    }
+    if frappe.db.has_column("Employee", "relieving_date"):
+        updates["relieving_date"] = relieving_date or today()
+
+    frappe.db.set_value("Employee", employee, updates)
+    frappe.db.commit()
+    return {"probation_status": "Probation Not OK", "status": new_status}
 
 @frappe.whitelist(allow_guest=False)
 def update_my_password(old_password, new_password):
@@ -2477,6 +2861,198 @@ def get_financial_totals(start_date=None, end_date=None):
     data["categories"] = days
 
     return data
+
+
+
+def _get_probation_settings_values():
+    default_months = int(
+        frappe.db.get_single_value("HRMS Settings", "default_probation_months") or 3
+    )
+    max_warnings = int(
+        frappe.db.get_single_value("HRMS Settings", "max_probation_warnings") or 3
+    )
+    return {
+        "default_probation_months": max(1, default_months),
+        "max_probation_warnings": max(1, max_warnings),
+    }
+
+
+@frappe.whitelist()
+def get_employee_probation_details(employee):
+    """Fetch probation status, dynamic settings, and monthly reviews for an employee."""
+    if not employee:
+        frappe.throw(_("Employee is required"))
+
+    settings = _get_probation_settings_values()
+    emp = frappe.db.get_value(
+        "Employee",
+        employee,
+        [
+            "name",
+            "employee_name",
+            "date_of_joining",
+            "skip_probation",
+            "probation_status",
+            "probation_end_date",
+            "probation_confirmed_date",
+            "warning_count",
+            "status",
+            "email",
+            "personal_email",
+        ],
+        as_dict=True,
+    )
+    if not emp:
+        frappe.throw(_("Employee not found"))
+
+    computed_end_date = emp.probation_end_date
+    if not computed_end_date and emp.date_of_joining and not emp.skip_probation:
+        computed_end_date = str(
+            add_months(getdate(emp.date_of_joining), settings["default_probation_months"])
+        )
+
+    reviews = frappe.get_all(
+        "Probation Review",
+        filters={"employee": employee},
+        fields=[
+            "name",
+            "review_month",
+            "review_date",
+            "reviewer",
+            "performance_rating",
+            "review_outcome",
+            "warning_issued",
+            "warning_remarks",
+            "remarks",
+        ],
+        order_by="review_month asc, creation asc",
+    )
+
+    return {
+        "settings": settings,
+        "employee": {
+            "name": emp.name,
+            "employee_name": emp.employee_name,
+            "date_of_joining": str(emp.date_of_joining) if emp.date_of_joining else None,
+            "skip_probation": int(emp.skip_probation or 0),
+            "probation_status": emp.probation_status or ("Probation OK" if emp.skip_probation else "In Probation"),
+            "probation_end_date": str(computed_end_date) if computed_end_date else None,
+            "probation_confirmed_date": str(emp.probation_confirmed_date) if emp.probation_confirmed_date else None,
+            "warning_count": int(emp.warning_count or 0),
+            "status": emp.status,
+            "email": emp.email or emp.personal_email or "",
+        },
+        "reviews": reviews,
+    }
+
+
+@frappe.whitelist()
+def save_probation_review(
+    employee,
+    review_month,
+    review_date=None,
+    performance_rating="Meets Expectations",
+    review_outcome="Satisfactory",
+    warning_issued=0,
+    warning_remarks="",
+    remarks="",
+):
+    """Create a monthly probation review and update warning count / probation status."""
+    settings = _get_probation_settings_values()
+    month_num = int(review_month)
+    if month_num < 1 or month_num > settings["default_probation_months"]:
+        frappe.throw(
+            _("Review Month must be between 1 and {0}.").format(settings["default_probation_months"])
+        )
+
+    if frappe.db.exists("Probation Review", {"employee": employee, "review_month": month_num}):
+        frappe.throw(_("A review for Month {0} already exists for this employee.").format(month_num))
+
+    is_warning = int(warning_issued or 0)
+    current_warnings = frappe.db.count("Probation Review", {"employee": employee, "warning_issued": 1})
+    if is_warning and current_warnings >= settings["max_probation_warnings"]:
+        frappe.throw(
+            _("Maximum {0} warnings allowed during probation.").format(settings["max_probation_warnings"])
+        )
+
+    doc = frappe.get_doc(
+        {
+            "doctype": "Probation Review",
+            "employee": employee,
+            "review_month": month_num,
+            "review_date": review_date or today(),
+            "reviewer": frappe.session.user,
+            "performance_rating": performance_rating,
+            "review_outcome": review_outcome,
+            "warning_issued": is_warning,
+            "warning_remarks": warning_remarks,
+            "remarks": remarks,
+        }
+    )
+    doc.insert(ignore_permissions=True)
+
+    new_warning_count = current_warnings + (1 if is_warning else 0)
+    frappe.db.set_value("Employee", employee, "warning_count", new_warning_count)
+
+    if review_outcome == "Probation Not OK":
+        frappe.db.set_value("Employee", employee, "probation_status", "Probation Not OK")
+
+    frappe.db.commit()
+    return {"name": doc.name, "warning_count": new_warning_count}
+
+
+@frappe.whitelist()
+def confirm_probation_ok(employee, send_mail=0, email_template=None, custom_subject=None):
+    """Mark employee Probation OK and optionally send a manual template-based confirmation email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+
+    frappe.db.set_value(
+        "Employee",
+        employee,
+        {
+            "probation_status": "Probation OK",
+            "probation_confirmed_date": today(),
+        },
+    )
+
+    mail_sent = False
+    if int(send_mail or 0) == 1:
+        emp_doc = frappe.get_doc("Employee", employee)
+        recipient = emp_doc.email or emp_doc.personal_email
+        if not recipient:
+            frappe.throw(_("Employee does not have an email address configured."))
+        if not email_template:
+            frappe.throw(_("Please select an Email Template to send the confirmation email."))
+
+        tpl = frappe.get_doc("Email Template", email_template)
+        subject = custom_subject or frappe.render_template(tpl.subject or "Probation Confirmation", {"doc": emp_doc})
+        message = frappe.render_template(tpl.response_html or tpl.response or "", {"doc": emp_doc})
+        frappe.sendmail(recipients=[recipient], subject=subject, message=message)
+        mail_sent = True
+
+    frappe.db.commit()
+    return {"probation_status": "Probation OK", "mail_sent": mail_sent}
+
+
+@frappe.whitelist()
+def mark_probation_not_ok_and_exit(employee, new_status="Left", relieving_date=None):
+    """Mark employee Probation Not OK and update status to Left/Terminated with no automated email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+    if new_status not in ("Left", "Terminated"):
+        frappe.throw(_("Status must be Left or Terminated."))
+
+    updates = {
+        "probation_status": "Probation Not OK",
+        "status": new_status,
+    }
+    if frappe.db.has_column("Employee", "relieving_date"):
+        updates["relieving_date"] = relieving_date or today()
+
+    frappe.db.set_value("Employee", employee, updates)
+    frappe.db.commit()
+    return {"probation_status": "Probation Not OK", "status": new_status}
 
 @frappe.whitelist()
 def get_crm_expense_tracker_stats(start_date=None, end_date=None):
@@ -3232,6 +3808,198 @@ def get_employee_dashboard_data(attendance_range="This Month"):
     data["todays_leaves"] = hr_data.get("todays_leaves", [])
 
     return data
+
+
+
+def _get_probation_settings_values():
+    default_months = int(
+        frappe.db.get_single_value("HRMS Settings", "default_probation_months") or 3
+    )
+    max_warnings = int(
+        frappe.db.get_single_value("HRMS Settings", "max_probation_warnings") or 3
+    )
+    return {
+        "default_probation_months": max(1, default_months),
+        "max_probation_warnings": max(1, max_warnings),
+    }
+
+
+@frappe.whitelist()
+def get_employee_probation_details(employee):
+    """Fetch probation status, dynamic settings, and monthly reviews for an employee."""
+    if not employee:
+        frappe.throw(_("Employee is required"))
+
+    settings = _get_probation_settings_values()
+    emp = frappe.db.get_value(
+        "Employee",
+        employee,
+        [
+            "name",
+            "employee_name",
+            "date_of_joining",
+            "skip_probation",
+            "probation_status",
+            "probation_end_date",
+            "probation_confirmed_date",
+            "warning_count",
+            "status",
+            "email",
+            "personal_email",
+        ],
+        as_dict=True,
+    )
+    if not emp:
+        frappe.throw(_("Employee not found"))
+
+    computed_end_date = emp.probation_end_date
+    if not computed_end_date and emp.date_of_joining and not emp.skip_probation:
+        computed_end_date = str(
+            add_months(getdate(emp.date_of_joining), settings["default_probation_months"])
+        )
+
+    reviews = frappe.get_all(
+        "Probation Review",
+        filters={"employee": employee},
+        fields=[
+            "name",
+            "review_month",
+            "review_date",
+            "reviewer",
+            "performance_rating",
+            "review_outcome",
+            "warning_issued",
+            "warning_remarks",
+            "remarks",
+        ],
+        order_by="review_month asc, creation asc",
+    )
+
+    return {
+        "settings": settings,
+        "employee": {
+            "name": emp.name,
+            "employee_name": emp.employee_name,
+            "date_of_joining": str(emp.date_of_joining) if emp.date_of_joining else None,
+            "skip_probation": int(emp.skip_probation or 0),
+            "probation_status": emp.probation_status or ("Probation OK" if emp.skip_probation else "In Probation"),
+            "probation_end_date": str(computed_end_date) if computed_end_date else None,
+            "probation_confirmed_date": str(emp.probation_confirmed_date) if emp.probation_confirmed_date else None,
+            "warning_count": int(emp.warning_count or 0),
+            "status": emp.status,
+            "email": emp.email or emp.personal_email or "",
+        },
+        "reviews": reviews,
+    }
+
+
+@frappe.whitelist()
+def save_probation_review(
+    employee,
+    review_month,
+    review_date=None,
+    performance_rating="Meets Expectations",
+    review_outcome="Satisfactory",
+    warning_issued=0,
+    warning_remarks="",
+    remarks="",
+):
+    """Create a monthly probation review and update warning count / probation status."""
+    settings = _get_probation_settings_values()
+    month_num = int(review_month)
+    if month_num < 1 or month_num > settings["default_probation_months"]:
+        frappe.throw(
+            _("Review Month must be between 1 and {0}.").format(settings["default_probation_months"])
+        )
+
+    if frappe.db.exists("Probation Review", {"employee": employee, "review_month": month_num}):
+        frappe.throw(_("A review for Month {0} already exists for this employee.").format(month_num))
+
+    is_warning = int(warning_issued or 0)
+    current_warnings = frappe.db.count("Probation Review", {"employee": employee, "warning_issued": 1})
+    if is_warning and current_warnings >= settings["max_probation_warnings"]:
+        frappe.throw(
+            _("Maximum {0} warnings allowed during probation.").format(settings["max_probation_warnings"])
+        )
+
+    doc = frappe.get_doc(
+        {
+            "doctype": "Probation Review",
+            "employee": employee,
+            "review_month": month_num,
+            "review_date": review_date or today(),
+            "reviewer": frappe.session.user,
+            "performance_rating": performance_rating,
+            "review_outcome": review_outcome,
+            "warning_issued": is_warning,
+            "warning_remarks": warning_remarks,
+            "remarks": remarks,
+        }
+    )
+    doc.insert(ignore_permissions=True)
+
+    new_warning_count = current_warnings + (1 if is_warning else 0)
+    frappe.db.set_value("Employee", employee, "warning_count", new_warning_count)
+
+    if review_outcome == "Probation Not OK":
+        frappe.db.set_value("Employee", employee, "probation_status", "Probation Not OK")
+
+    frappe.db.commit()
+    return {"name": doc.name, "warning_count": new_warning_count}
+
+
+@frappe.whitelist()
+def confirm_probation_ok(employee, send_mail=0, email_template=None, custom_subject=None):
+    """Mark employee Probation OK and optionally send a manual template-based confirmation email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+
+    frappe.db.set_value(
+        "Employee",
+        employee,
+        {
+            "probation_status": "Probation OK",
+            "probation_confirmed_date": today(),
+        },
+    )
+
+    mail_sent = False
+    if int(send_mail or 0) == 1:
+        emp_doc = frappe.get_doc("Employee", employee)
+        recipient = emp_doc.email or emp_doc.personal_email
+        if not recipient:
+            frappe.throw(_("Employee does not have an email address configured."))
+        if not email_template:
+            frappe.throw(_("Please select an Email Template to send the confirmation email."))
+
+        tpl = frappe.get_doc("Email Template", email_template)
+        subject = custom_subject or frappe.render_template(tpl.subject or "Probation Confirmation", {"doc": emp_doc})
+        message = frappe.render_template(tpl.response_html or tpl.response or "", {"doc": emp_doc})
+        frappe.sendmail(recipients=[recipient], subject=subject, message=message)
+        mail_sent = True
+
+    frappe.db.commit()
+    return {"probation_status": "Probation OK", "mail_sent": mail_sent}
+
+
+@frappe.whitelist()
+def mark_probation_not_ok_and_exit(employee, new_status="Left", relieving_date=None):
+    """Mark employee Probation Not OK and update status to Left/Terminated with no automated email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+    if new_status not in ("Left", "Terminated"):
+        frappe.throw(_("Status must be Left or Terminated."))
+
+    updates = {
+        "probation_status": "Probation Not OK",
+        "status": new_status,
+    }
+    if frappe.db.has_column("Employee", "relieving_date"):
+        updates["relieving_date"] = relieving_date or today()
+
+    frappe.db.set_value("Employee", employee, updates)
+    frappe.db.commit()
+    return {"probation_status": "Probation Not OK", "status": new_status}
 
 @frappe.whitelist()
 def get_personality_dashboard_data(employee=None):
@@ -4908,7 +5676,7 @@ def get_employee_probation_info(employee, date=None):
     emp = frappe.db.get_value(
         "Employee",
         employee,
-        ["date_of_joining", "skip_probation"],
+        ["date_of_joining", "skip_probation", "probation_status"],
         as_dict=True,
     )
 
@@ -4916,6 +5684,7 @@ def get_employee_probation_info(employee, date=None):
         not emp
         or not emp.date_of_joining
         or emp.skip_probation
+        or emp.probation_status == "Probation OK"
     ):
         return {
             "is_probation": False,
@@ -4924,6 +5693,9 @@ def get_employee_probation_info(employee, date=None):
         }
 
     check_date = getdate(date) if date else getdate(today())
+    default_probation_months = int(
+        frappe.db.get_single_value("HRMS Settings", "default_probation_months") or 3
+    )
 
     leave_types = frappe.get_all(
         "Leave Type",
@@ -4942,14 +5714,14 @@ def get_employee_probation_info(employee, date=None):
 
     for leave in leave_types:
 
-        months = leave.probation_period_months or 3
+        months = leave.probation_period_months or default_probation_months
 
         end_date = add_months(
             getdate(emp.date_of_joining),
             months,
         )
 
-        if end_date >= check_date:
+        if emp.probation_status == "Probation Not OK" or end_date >= check_date:
             restricted_types.append(leave.name)
 
             if (
@@ -5318,5 +6090,384 @@ def get_hr_recruiter_dashboard_data(filter_type=None, from_date=None, to_date=No
         data["new_joiners_count"] = 0
 
     return data
+
+def _get_probation_settings_values():
+    default_months = int(
+        frappe.db.get_single_value("HRMS Settings", "default_probation_months") or 3
+    )
+    max_warnings = int(
+        frappe.db.get_single_value("HRMS Settings", "max_probation_warnings") or 3
+    )
+    return {
+        "default_probation_months": max(1, default_months),
+        "max_probation_warnings": max(1, max_warnings),
+    }
+
+def _get_probation_settings_values():
+    default_months = int(
+        frappe.db.get_single_value("HRMS Settings", "default_probation_months") or 3
+    )
+    max_warnings = int(
+        frappe.db.get_single_value("HRMS Settings", "max_probation_warnings") or 3
+    )
+    return {
+        "default_probation_months": max(1, default_months),
+        "max_probation_warnings": max(1, max_warnings),
+    }
+
+@frappe.whitelist()
+def get_employee_probation_details(employee):
+    """Fetch probation status, dynamic settings, and monthly reviews for an employee."""
+    if not employee:
+        frappe.throw(_("Employee is required"))
+
+    settings = _get_probation_settings_values()
+    emp = frappe.db.get_value(
+        "Employee",
+        employee,
+        [
+            "name",
+            "employee_name",
+            "date_of_joining",
+            "skip_probation",
+            "probation_status",
+            "probation_end_date",
+            "probation_confirmed_date",
+            "warning_count",
+            "status",
+            "email",
+            "personal_email",
+        ],
+        as_dict=True,
+    )
+    if not emp:
+        frappe.throw(_("Employee not found"))
+
+    computed_end_date = emp.probation_end_date
+    if not computed_end_date and emp.date_of_joining and not emp.skip_probation:
+        computed_end_date = str(
+            add_months(getdate(emp.date_of_joining), settings["default_probation_months"])
+        )
+
+    reviews = frappe.get_all(
+        "Probation Review",
+        filters={"employee": employee},
+        fields=[
+            "name",
+            "review_month",
+            "review_date",
+            "reviewer",
+            "performance_rating",
+            "review_outcome",
+            "warning_issued",
+            "warning_remarks",
+            "remarks",
+        ],
+        order_by="review_month asc, creation asc",
+    )
+
+    return {
+        "settings": settings,
+        "employee": {
+            "name": emp.name,
+            "employee_name": emp.employee_name,
+            "date_of_joining": str(emp.date_of_joining) if emp.date_of_joining else None,
+            "skip_probation": int(emp.skip_probation or 0),
+            "probation_status": emp.probation_status or ("Probation OK" if emp.skip_probation else "In Probation"),
+            "probation_end_date": str(computed_end_date) if computed_end_date else None,
+            "probation_confirmed_date": str(emp.probation_confirmed_date) if emp.probation_confirmed_date else None,
+            "warning_count": int(emp.warning_count or 0),
+            "status": emp.status,
+            "email": emp.email or emp.personal_email or "",
+        },
+        "reviews": reviews,
+    }
+
+
+@frappe.whitelist()
+def save_probation_review(
+    employee,
+    review_month,
+    review_date=None,
+    performance_rating="Meets Expectations",
+    review_outcome="Satisfactory",
+    warning_issued=0,
+    warning_remarks="",
+    remarks="",
+):
+    """Create a monthly probation review and update warning count / probation status."""
+    settings = _get_probation_settings_values()
+    month_num = int(review_month)
+    if month_num < 1 or month_num > settings["default_probation_months"]:
+        frappe.throw(
+            _("Review Month must be between 1 and {0}.").format(settings["default_probation_months"])
+        )
+
+    if frappe.db.exists("Probation Review", {"employee": employee, "review_month": month_num}):
+        frappe.throw(_("A review for Month {0} already exists for this employee.").format(month_num))
+
+    is_warning = int(warning_issued or 0)
+    current_warnings = frappe.db.count("Probation Review", {"employee": employee, "warning_issued": 1})
+    if is_warning and current_warnings >= settings["max_probation_warnings"]:
+        frappe.throw(
+            _("Maximum {0} warnings allowed during probation.").format(settings["max_probation_warnings"])
+        )
+
+    doc = frappe.get_doc(
+        {
+            "doctype": "Probation Review",
+            "employee": employee,
+            "review_month": month_num,
+            "review_date": review_date or today(),
+            "reviewer": frappe.session.user,
+            "performance_rating": performance_rating,
+            "review_outcome": review_outcome,
+            "warning_issued": is_warning,
+            "warning_remarks": warning_remarks,
+            "remarks": remarks,
+        }
+    )
+    doc.insert(ignore_permissions=True)
+
+    new_warning_count = current_warnings + (1 if is_warning else 0)
+    frappe.db.set_value("Employee", employee, "warning_count", new_warning_count)
+
+    if review_outcome == "Probation Not OK":
+        frappe.db.set_value("Employee", employee, "probation_status", "Probation Not OK")
+
+    frappe.db.commit()
+    return {"name": doc.name, "warning_count": new_warning_count}
+
+
+@frappe.whitelist()
+def confirm_probation_ok(employee, send_mail=0, email_template=None, custom_subject=None):
+    """Mark employee Probation OK and optionally send a manual template-based confirmation email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+
+    frappe.db.set_value(
+        "Employee",
+        employee,
+        {
+            "probation_status": "Probation OK",
+            "probation_confirmed_date": today(),
+        },
+    )
+
+    mail_sent = False
+    if int(send_mail or 0) == 1:
+        emp_doc = frappe.get_doc("Employee", employee)
+        recipient = emp_doc.email or emp_doc.personal_email
+        if not recipient:
+            frappe.throw(_("Employee does not have an email address configured."))
+        if not email_template:
+            frappe.throw(_("Please select an Email Template to send the confirmation email."))
+
+        tpl = frappe.get_doc("Email Template", email_template)
+        subject = custom_subject or frappe.render_template(tpl.subject or "Probation Confirmation", {"doc": emp_doc})
+        message = frappe.render_template(tpl.response_html or tpl.response or "", {"doc": emp_doc})
+        frappe.sendmail(recipients=[recipient], subject=subject, message=message)
+        mail_sent = True
+
+    frappe.db.commit()
+    return {"probation_status": "Probation OK", "mail_sent": mail_sent}
+
+
+@frappe.whitelist()
+def mark_probation_not_ok_and_exit(employee, new_status="Left", relieving_date=None):
+    """Mark employee Probation Not OK and update status to Left/Terminated with no automated email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+    if new_status not in ("Left", "Terminated"):
+        frappe.throw(_("Status must be Left or Terminated."))
+
+    updates = {
+        "probation_status": "Probation Not OK",
+        "status": new_status,
+    }
+    if frappe.db.has_column("Employee", "relieving_date"):
+        updates["relieving_date"] = relieving_date or today()
+
+    frappe.db.set_value("Employee", employee, updates)
+    frappe.db.commit()
+    return {"probation_status": "Probation Not OK", "status": new_status}
+
+
+@frappe.whitelist()
+def get_employee_probation_details(employee):
+    """Fetch probation status, dynamic settings, and monthly reviews for an employee."""
+    if not employee:
+        frappe.throw(_("Employee is required"))
+
+    settings = _get_probation_settings_values()
+    emp = frappe.db.get_value(
+        "Employee",
+        employee,
+        [
+            "name",
+            "employee_name",
+            "date_of_joining",
+            "skip_probation",
+            "probation_status",
+            "probation_end_date",
+            "probation_confirmed_date",
+            "warning_count",
+            "status",
+            "email",
+            "personal_email",
+        ],
+        as_dict=True,
+    )
+    if not emp:
+        frappe.throw(_("Employee not found"))
+
+    computed_end_date = emp.probation_end_date
+    if not computed_end_date and emp.date_of_joining and not emp.skip_probation:
+        computed_end_date = str(
+            add_months(getdate(emp.date_of_joining), settings["default_probation_months"])
+        )
+
+    reviews = frappe.get_all(
+        "Probation Review",
+        filters={"employee": employee},
+        fields=[
+            "name",
+            "review_month",
+            "review_date",
+            "reviewer",
+            "performance_rating",
+            "review_outcome",
+            "warning_issued",
+            "warning_remarks",
+            "remarks",
+        ],
+        order_by="review_month asc, creation asc",
+    )
+
+    return {
+        "settings": settings,
+        "employee": {
+            "name": emp.name,
+            "employee_name": emp.employee_name,
+            "date_of_joining": str(emp.date_of_joining) if emp.date_of_joining else None,
+            "skip_probation": int(emp.skip_probation or 0),
+            "probation_status": emp.probation_status or ("Probation OK" if emp.skip_probation else "In Probation"),
+            "probation_end_date": str(computed_end_date) if computed_end_date else None,
+            "probation_confirmed_date": str(emp.probation_confirmed_date) if emp.probation_confirmed_date else None,
+            "warning_count": int(emp.warning_count or 0),
+            "status": emp.status,
+            "email": emp.email or emp.personal_email or "",
+        },
+        "reviews": reviews,
+    }
+
+
+@frappe.whitelist()
+def save_probation_review(
+    employee,
+    review_month,
+    review_date=None,
+    performance_rating="Meets Expectations",
+    review_outcome="Satisfactory",
+    warning_issued=0,
+    warning_remarks="",
+    remarks="",
+):
+    """Create a monthly probation review and update warning count / probation status."""
+    settings = _get_probation_settings_values()
+    month_num = int(review_month)
+    if month_num < 1 or month_num > settings["default_probation_months"]:
+        frappe.throw(
+            _("Review Month must be between 1 and {0}.").format(settings["default_probation_months"])
+        )
+
+    if frappe.db.exists("Probation Review", {"employee": employee, "review_month": month_num}):
+        frappe.throw(_("A review for Month {0} already exists for this employee.").format(month_num))
+
+    is_warning = int(warning_issued or 0)
+    current_warnings = frappe.db.count("Probation Review", {"employee": employee, "warning_issued": 1})
+    if is_warning and current_warnings >= settings["max_probation_warnings"]:
+        frappe.throw(
+            _("Maximum {0} warnings allowed during probation.").format(settings["max_probation_warnings"])
+        )
+
+    doc = frappe.get_doc(
+        {
+            "doctype": "Probation Review",
+            "employee": employee,
+            "review_month": month_num,
+            "review_date": review_date or today(),
+            "reviewer": frappe.session.user,
+            "performance_rating": performance_rating,
+            "review_outcome": review_outcome,
+            "warning_issued": is_warning,
+            "warning_remarks": warning_remarks,
+            "remarks": remarks,
+        }
+    )
+    doc.insert(ignore_permissions=True)
+
+    new_warning_count = current_warnings + (1 if is_warning else 0)
+    frappe.db.set_value("Employee", employee, "warning_count", new_warning_count)
+
+    if review_outcome == "Probation Not OK":
+        frappe.db.set_value("Employee", employee, "probation_status", "Probation Not OK")
+
+    frappe.db.commit()
+    return {"name": doc.name, "warning_count": new_warning_count}
+
+
+@frappe.whitelist()
+def confirm_probation_ok(employee, send_mail=0, email_template=None, custom_subject=None):
+    """Mark employee Probation OK and optionally send a manual template-based confirmation email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+
+    frappe.db.set_value(
+        "Employee",
+        employee,
+        {
+            "probation_status": "Probation OK",
+            "probation_confirmed_date": today(),
+        },
+    )
+
+    mail_sent = False
+    if int(send_mail or 0) == 1:
+        emp_doc = frappe.get_doc("Employee", employee)
+        recipient = emp_doc.email or emp_doc.personal_email
+        if not recipient:
+            frappe.throw(_("Employee does not have an email address configured."))
+        if not email_template:
+            frappe.throw(_("Please select an Email Template to send the confirmation email."))
+
+        tpl = frappe.get_doc("Email Template", email_template)
+        subject = custom_subject or frappe.render_template(tpl.subject or "Probation Confirmation", {"doc": emp_doc})
+        message = frappe.render_template(tpl.response_html or tpl.response or "", {"doc": emp_doc})
+        frappe.sendmail(recipients=[recipient], subject=subject, message=message)
+        mail_sent = True
+
+    frappe.db.commit()
+    return {"probation_status": "Probation OK", "mail_sent": mail_sent}
+
+
+@frappe.whitelist()
+def mark_probation_not_ok_and_exit(employee, new_status="Left", relieving_date=None):
+    """Mark employee Probation Not OK and update status to Left/Terminated with no automated email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+    if new_status not in ("Left", "Terminated"):
+        frappe.throw(_("Status must be Left or Terminated."))
+
+    updates = {
+        "probation_status": "Probation Not OK",
+        "status": new_status,
+    }
+    if frappe.db.has_column("Employee", "relieving_date"):
+        updates["relieving_date"] = relieving_date or today()
+
+    frappe.db.set_value("Employee", employee, updates)
+    frappe.db.commit()
+    return {"probation_status": "Probation Not OK", "status": new_status}
 
 
