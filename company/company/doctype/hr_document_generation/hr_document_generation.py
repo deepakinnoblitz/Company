@@ -45,16 +45,19 @@ class HRDocumentGeneration(Document):
 		# Gate Offer Letter generation while employee is in probation or Probation Not OK
 		doc_label = f"{template.template_name or ''} {template.category or ''}".lower()
 		if "offer letter" in doc_label:
+			from company.company.frontend_api import _resolve_effective_probation_status
+
 			emp = frappe.db.get_value(
 				"Employee",
 				self.employee,
-				["probation_status", "skip_probation"],
+				["name", "date_of_joining", "probation_status", "skip_probation"],
 				as_dict=True,
 			)
-			if emp and not emp.skip_probation and (emp.probation_status or "In Probation") != "Probation OK":
+			effective_status = _resolve_effective_probation_status(emp) if emp else "In Probation"
+			if emp and not emp.skip_probation and effective_status != "Probation OK":
 				frappe.throw(
 					_("Offer Letter cannot be generated while employee probation status is '{0}'. Confirm 'Probation OK' first.").format(
-						emp.probation_status or "In Probation"
+						effective_status
 					)
 				)
 
