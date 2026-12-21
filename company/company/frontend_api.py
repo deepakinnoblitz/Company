@@ -1342,7 +1342,7 @@ def download_import_template(doctype):
     import json
     import openpyxl
     from io import BytesIO
-    from openpyxl.styles import Font
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
     from frappe.core.doctype.data_import.exporter import Exporter
     from frappe.desk.utils import provide_binary_file
@@ -1354,12 +1354,30 @@ def download_import_template(doctype):
     # Get relevant fields for the template (mandatory + common)
     fields = [df.fieldname for df in meta.fields if (df.reqd or df.in_list_view) and df.fieldtype not in ("Section Break", "Column Break", "Tab Break", "HTML", "Button") and not df.hidden]
 
-    # Ensure requested fields are included for Lead
+    # Ensure all editable Lead fields are included in logical order
     if doctype == "Lead":
-        extra_fields = ["gstin", "phone_number", "billing_address", "remarks"]
-        for f in extra_fields:
-            if f not in fields:
-                fields.append(f)
+        fields = [
+            "lead_name",
+            "company_name",
+            "gstin",
+            "phone_number",
+            "email",
+            "service",
+            "requirement_notes",
+            "quality",
+            "enquiry_date_time",
+            "response_date_time",
+            "country",
+            "state",
+            "city",
+            "billing_address",
+            "remarks",
+            "leads_from",
+            "notes",
+        ]
+        # Keep only fields that exist on the DocType meta
+        meta_fieldnames = {df.fieldname for df in meta.fields}
+        fields = [f for f in fields if f in meta_fieldnames]
 
     # Ensure requested fields are included for Contacts
     if doctype == "Contacts":
@@ -1393,8 +1411,8 @@ def download_import_template(doctype):
             if f not in fields:
                 fields.append(f)
 
-    # For Asset and Asset Assignment, include almost all visible, non-read-only fields
-    if doctype in ("Asset", "Asset Assignment"):
+    # For Asset, Asset Assignment, and Tender, include almost all visible, non-read-only fields
+    if doctype in ("Asset", "Asset Assignment", "Tender"):
         all_visible_fields = [
             df.fieldname for df in meta.fields 
             if not df.hidden and not df.read_only 
@@ -1404,7 +1422,7 @@ def download_import_template(doctype):
             if f not in fields:
                 fields.append(f)
 
-    if "name" not in fields and doctype not in ("Lead", "Contacts", "Accounts", "Asset", "Asset Assignment", "Attendance"):
+    if "name" not in fields and doctype not in ("Lead", "Contacts", "Accounts", "Asset", "Asset Assignment", "Attendance", "Tender"):
         fields.insert(0, "name")
 
     export_fields = {doctype: fields}
@@ -1424,11 +1442,22 @@ def download_import_template(doctype):
     ws.title = doctype[:30] # Excel sheet name limit
 
     header = csv_array[0]
+    if doctype == "Lead":
+        header = ["Lead Source" if col == "Leads from" else col for col in header]
     phone_indices = [i for i, label in enumerate(header) if "(+91-)" in label]
+
+    header_fill = PatternFill(start_color="1877F2", end_color="1877F2", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF")
+    thin_side = Side(style="thin", color="D0D7DE")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
     ws.append(header)
     for cell in ws[1]:
-        cell.font = Font(bold=True)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.border = cell_border
+        cell.alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 24
 
     # Add Sample Data for Attendance
     if doctype == "Attendance":
@@ -1493,9 +1522,23 @@ def download_import_template(doctype):
     # Set column format to Text (@) for phone columns
     # We apply this to the first 100 rows to ensure user input is caught as text
     for col_idx in phone_indices:
-        col_letter = get_column_letter(col_idx + 1)
         for r in range(1, 101):
             ws.cell(row=r, column=col_idx + 1).number_format = "@"
+
+    # Apply borders to template rows (rows 2..100) and auto-fit column widths to header/content
+    num_cols = len(header)
+    for r in range(2, 101):
+        for c in range(1, num_cols + 1):
+            ws.cell(row=r, column=c).border = cell_border
+
+    for col_idx in range(1, num_cols + 1):
+        col_letter = get_column_letter(col_idx)
+        max_len = len(str(header[col_idx - 1] or ""))
+        for r in range(2, ws.max_row + 1):
+            val = ws.cell(row=r, column=col_idx).value
+            if val is not None:
+                max_len = max(max_len, len(str(val)))
+        ws.column_dimensions[col_letter].width = max(max_len + 6, 14)
 
     # Save to buffer
     xlsx_file = BytesIO()
