@@ -20,7 +20,7 @@ def get_columns():
         {"label": "Phone", "fieldname": "phone_number", "fieldtype": "Phone", "width": 140},
         {"label": "Email", "fieldname": "email", "fieldtype": "Data", "width": 180},
         {"label": "Service", "fieldname": "service", "fieldtype": "Link", "options": "Service", "width": 140},
-        {"label": "Leads From", "fieldname": "leads_from", "fieldtype": "Link", "options": "Lead From", "width": 100},
+        {"label": "Lead Source", "fieldname": "leads_from", "fieldtype": "Link", "options": "Lead From", "width": 100},
         {"label": "Owner", "fieldname": "owner_name", "fieldtype": "Link", "options": "User", "width": 150},
     ]
 
