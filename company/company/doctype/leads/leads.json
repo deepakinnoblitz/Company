@@ -12,7 +12,6 @@
   "phone_number",
   "email",
   "service",
-  "leads_type",
   "leads_from",
   "remarks",
   "column_break_jxmk",
@@ -89,13 +88,6 @@
    "fieldname": "remarks",
    "fieldtype": "Small Text",
    "label": "Remarks"
-  },
-  {
-   "fieldname": "leads_type",
-   "fieldtype": "Select",
-   "label": "Leads Type",
-   "options": "\nIncoming\nOutgoing",
-   "reqd": 1
   },
   {
    "fieldname": "leads_from",

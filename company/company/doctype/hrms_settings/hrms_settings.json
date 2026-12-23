@@ -35,7 +35,10 @@
    "show_attendance_list",
    "show_daily_log",
    "show_attendance_report",
-   "show_daily_log_report"
+   "show_daily_log_report",
+   "probation_tab",
+   "default_probation_months",
+   "max_probation_warnings"
  ],
  "fields": [
   {
@@ -217,6 +220,23 @@
    "fieldname": "show_daily_log_report",
    "fieldtype": "Check",
    "label": "Show Daily Log Report"
+  },
+  {
+   "fieldname": "probation_tab",
+   "fieldtype": "Tab Break",
+   "label": "Probation"
+  },
+  {
+   "default": "3",
+   "fieldname": "default_probation_months",
+   "fieldtype": "Int",
+   "label": "Default Probation Period (Months)"
+  },
+  {
+   "default": "3",
+   "fieldname": "max_probation_warnings",
+   "fieldtype": "Int",
+   "label": "Max Probation Warnings"
   }
  ],
  "issingle": 1,

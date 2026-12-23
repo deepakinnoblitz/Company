@@ -1,0 +1,227 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "autoname": "PROJ-.YY.-.####",
+ "creation": "2026-12-01 06:20:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "project_name",
+  "status",
+  "input_section",
+  "input_source",
+  "sales_order",
+  "won_tender",
+  "project_record_section",
+  "client",
+  "client_name",
+  "client_location",
+  "client_contact_person",
+  "col_break_pm_1",
+  "order_value",
+  "po_date",
+  "delivery_due_date",
+  "bg_required",
+  "ld_applicable",
+  "clauses_section",
+  "special_clauses",
+  "tasks_section",
+  "total_weightage"
+ ],
+ "fields": [
+  {
+   "fieldname": "project_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Project Name",
+   "reqd": 1
+  },
+  {
+   "default": "Ongoing",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Open\nOngoing\nOn Hold\nCompleted\nCancelled"
+  },
+  {
+   "fieldname": "input_section",
+   "fieldtype": "Section Break",
+   "label": "Input Source"
+  },
+  {
+   "fieldname": "input_source",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Input Source",
+   "options": "\nSales Order\nWon Tender"
+  },
+  {
+   "depends_on": "eval:doc.input_source=='Sales Order'",
+   "fieldname": "sales_order",
+   "fieldtype": "Data",
+   "label": "Sales Order"
+  },
+  {
+   "depends_on": "eval:doc.input_source=='Won Tender'",
+   "fieldname": "won_tender",
+   "fieldtype": "Link",
+   "label": "Won Tender",
+   "options": "Tender"
+  },
+  {
+   "fieldname": "project_record_section",
+   "fieldtype": "Section Break",
+   "label": "Project Record"
+  },
+  {
+   "fieldname": "client",
+   "fieldtype": "Link",
+   "label": "Client",
+   "options": "Contacts"
+  },
+  {
+   "fieldname": "client_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Client Name",
+   "reqd": 1
+  },
+  {
+   "fieldname": "client_location",
+   "fieldtype": "Data",
+   "label": "Client Location"
+  },
+  {
+   "fieldname": "client_contact_person",
+   "fieldtype": "Data",
+   "label": "Client Contact Person"
+  },
+  {
+   "fieldname": "col_break_pm_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "order_value",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Order Value"
+  },
+  {
+   "fieldname": "po_date",
+   "fieldtype": "Date",
+   "label": "PO Date"
+  },
+  {
+   "fieldname": "delivery_due_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Delivery Due Date"
+  },
+  {
+   "default": "No",
+   "fieldname": "bg_required",
+   "fieldtype": "Select",
+   "label": "BG (Yes / No)",
+   "options": "No\nYes"
+  },
+  {
+   "default": "No",
+   "fieldname": "ld_applicable",
+   "fieldtype": "Select",
+   "label": "LD (Yes / No)",
+   "options": "No\nYes"
+  },
+  {
+   "fieldname": "clauses_section",
+   "fieldtype": "Section Break",
+   "label": "Special Clauses"
+  },
+  {
+   "fieldname": "special_clauses",
+   "fieldtype": "Text",
+   "label": "Special Clauses"
+  },
+  {
+   "fieldname": "tasks_section",
+   "fieldtype": "Section Break",
+   "label": "Project Tasks & Weightage"
+  },
+  {
+   "default": "0",
+   "fieldname": "total_weightage",
+   "fieldtype": "Percent",
+   "label": "Total Weightage (%)",
+   "read_only": 1
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-12-01 06:20:00.000000",
+ "modified_by": "Administrator",
+ "module": "Company",
+ "name": "Project Management",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "select": 1,
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Project Manager",
+   "select": 1,
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "HR",
+   "select": 1,
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Employee",
+   "select": 1,
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "rows_threshold_for_grid_search": 20,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

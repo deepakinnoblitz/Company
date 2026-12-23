@@ -28,7 +28,6 @@ class IntegrationTestCRMEmailCampaign(IntegrationTestCase):
 			"email": "johndoe@example.com",
 			"company_name": "Test Company",
 			"phone_number": "1234567890",
-			"leads_type": "Incoming",
 			"leads_from": "Website",
 			"status": "Not Converted"
 		}).insert(ignore_permissions=True)
