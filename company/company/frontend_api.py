@@ -15,7 +15,7 @@ def get_invoice_count():
     return frappe.db.count("Invoice")
 
 @frappe.whitelist()
-def get_doctype_list(doctype, txt=None, fields=None, filters=None):
+def get_doctype_list(doctype, txt=None, fields=None, filters=None, limit=None):
     """
     Fetch a list of documents for a given DocType.
     Useful for populating dropdowns on the frontend.
@@ -39,12 +39,18 @@ def get_doctype_list(doctype, txt=None, fields=None, filters=None):
     # Use get_all for Payment Terms to bypass strict system manager check
     fetch_fn = frappe.get_all if doctype == "Payment Terms" else frappe.get_list
 
+    fetch_kwargs = {"filters": query_filters}
+    if limit is not None:
+        fetch_limit = frappe.utils.cint(limit)
+        if fetch_limit > 0:
+            fetch_kwargs["limit"] = fetch_limit
+
     if fields:
         import json
         field_list = json.loads(fields)
-        return fetch_fn(doctype, filters=query_filters, fields=field_list, limit=1000)
+        return fetch_fn(doctype, fields=field_list, **fetch_kwargs)
 
-    return fetch_fn(doctype, filters=query_filters, pluck="name", limit=1000)
+    return fetch_fn(doctype, pluck="name", **fetch_kwargs)
 
 
 @frappe.whitelist()
@@ -570,6 +576,472 @@ def rename_doc(doctype, old, new, merge=False):
 
 
 @frappe.whitelist()
+def get_technical_sales_dashboard_stats(start_date=None, end_date=None):
+    """
+    Fetch Technical Sales dashboard statistics:
+    - leads, hot_leads, contacts, accounts, proposals
+    - leads_by_status, proposals_by_status
+    - 7-day trend charts
+    """
+    user = frappe.session.user
+    has_user_permission = frappe.db.exists("User Permission", {"user": user, "allow": "User"})
+
+    base_filters = {}
+    if has_user_permission:
+        base_filters["owner_name"] = user
+
+    if start_date and end_date:
+        base_filters["creation"] = ["between", [start_date, f"{end_date} 23:59:59"]]
+    elif start_date:
+        base_filters["creation"] = [">=", start_date]
+    elif end_date:
+        base_filters["creation"] = ["<=", f"{end_date} 23:59:59"]
+
+    def count_dt(dt, extra=None):
+        try:
+            if frappe.has_permission(dt, "read"):
+                f = dict(base_filters)
+                if extra:
+                    f.update(extra)
+                return frappe.db.count(dt, f)
+        except Exception:
+            pass
+        return 0
+
+    leads = count_dt("Lead")
+    hot_leads = count_dt("Lead", {"quality": "Hot"})
+    contacts = count_dt("Contacts")
+    accounts = count_dt("Accounts")
+    proposals = count_dt("Proposal")
+    proposals_sent = count_dt("Proposal", {"status": "Sent"})
+    proposals_approved = count_dt("Proposal", {"status": "Approved"})
+    proposals_rejected = count_dt("Proposal", {"status": "Rejected"})
+
+    leads_by_status = []
+    if frappe.has_permission("Lead", "read"):
+        try:
+            rows = frappe.get_all(
+                "Lead",
+                filters=base_filters,
+                fields=["workflow_state as status", "COUNT(name) as count"],
+                group_by="workflow_state",
+            )
+            leads_by_status = [{"status": r.status or "New Lead", "count": r.count} for r in rows if r.count]
+        except Exception as e:
+            frappe.log_error(f"Error grouping leads by status: {str(e)}")
+
+    proposals_by_status = []
+    if frappe.has_permission("Proposal", "read"):
+        try:
+            rows = frappe.get_all(
+                "Proposal",
+                filters=base_filters,
+                fields=["status", "COUNT(name) as count"],
+                group_by="status",
+            )
+            proposals_by_status = [{"status": r.status or "Draft", "count": r.count} for r in rows if r.count]
+        except Exception as e:
+            frappe.log_error(f"Error grouping proposals by status: {str(e)}")
+
+    categories = []
+    series_leads = []
+    series_hot = []
+    series_contacts = []
+    series_accounts = []
+    series_proposals = []
+    series_proposals_sent = []
+    series_proposals_approved = []
+    series_proposals_rejected = []
+
+    today = frappe.utils.getdate(frappe.utils.today())
+    for i in range(6, -1, -1):
+        day = frappe.utils.add_days(today, -i)
+        day_str = str(day)
+        categories.append(day.strftime("%a"))
+        day_filter = {"creation": ["between", [f"{day_str} 00:00:00", f"{day_str} 23:59:59"]]}
+        if has_user_permission:
+            day_filter["owner_name"] = user
+
+        series_leads.append(frappe.db.count("Lead", day_filter) if frappe.has_permission("Lead", "read") else 0)
+        series_hot.append(frappe.db.count("Lead", {**day_filter, "quality": "Hot"}) if frappe.has_permission("Lead", "read") else 0)
+        series_contacts.append(frappe.db.count("Contacts", day_filter) if frappe.has_permission("Contacts", "read") else 0)
+        series_accounts.append(frappe.db.count("Accounts", day_filter) if frappe.has_permission("Accounts", "read") else 0)
+        has_prop_perm = frappe.has_permission("Proposal", "read")
+        series_proposals.append(frappe.db.count("Proposal", day_filter) if has_prop_perm else 0)
+        series_proposals_sent.append(frappe.db.count("Proposal", {**day_filter, "status": "Sent"}) if has_prop_perm else 0)
+        series_proposals_approved.append(frappe.db.count("Proposal", {**day_filter, "status": "Approved"}) if has_prop_perm else 0)
+        series_proposals_rejected.append(frappe.db.count("Proposal", {**day_filter, "status": "Rejected"}) if has_prop_perm else 0)
+
+    return {
+        "leads": leads,
+        "hot_leads": hot_leads,
+        "contacts": contacts,
+        "accounts": accounts,
+        "proposals": proposals,
+        "proposals_sent": proposals_sent,
+        "proposals_approved": proposals_approved,
+        "proposals_rejected": proposals_rejected,
+        "leads_by_status": leads_by_status,
+        "proposals_by_status": proposals_by_status,
+        "charts": {
+            "categories": categories,
+            "leads": series_leads,
+            "hot_leads": series_hot,
+            "contacts": series_contacts,
+            "accounts": series_accounts,
+            "proposals": series_proposals,
+            "proposals_sent": series_proposals_sent,
+            "proposals_approved": series_proposals_approved,
+            "proposals_rejected": series_proposals_rejected,
+        },
+    }
+
+
+@frappe.whitelist()
+def get_tender_dashboard_stats(start_date=None, end_date=None):
+    """
+    Fetch Tender Department dashboard statistics:
+    - to_submit, submitted, won, lost, disqualified
+    - disqualified_list (+ disqualification_reason)
+    - tenders_by_stage, tenders_by_portal
+    - 7-day trend charts
+    """
+    if not frappe.has_permission("Tender", "read"):
+        return {
+            "to_submit": 0,
+            "submitted": 0,
+            "won": 0,
+            "lost": 0,
+            "disqualified": 0,
+            "disqualified_list": [],
+            "tenders_by_stage": [],
+            "tenders_by_portal": [],
+            "charts": {
+                "categories": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                "to_submit": [0, 0, 0, 0, 0, 0, 0],
+                "submitted": [0, 0, 0, 0, 0, 0, 0],
+                "won": [0, 0, 0, 0, 0, 0, 0],
+                "lost": [0, 0, 0, 0, 0, 0, 0],
+                "disqualified": [0, 0, 0, 0, 0, 0, 0],
+            },
+        }
+
+    base_filters = {}
+    if start_date and end_date:
+        base_filters["creation"] = ["between", [start_date, f"{end_date} 23:59:59"]]
+    elif start_date:
+        base_filters["creation"] = [">=", start_date]
+    elif end_date:
+        base_filters["creation"] = ["<=", f"{end_date} 23:59:59"]
+
+    def count_status(status_val):
+        return frappe.db.count("Tender", {**base_filters, "status": status_val})
+
+    to_submit = count_status("To submit")
+    submitted = count_status("Submitted")
+    won = count_status("Won")
+    lost = count_status("Lost")
+    disqualified = count_status("Disqualified")
+
+    disqualified_list = frappe.get_all(
+        "Tender",
+        filters={**base_filters, "status": "Disqualified"},
+        fields=["name", "tender_number", "department_name", "portal", "result_date", "disqualification_reason"],
+        order_by="modified desc",
+        limit_page_length=20,
+    )
+
+    tenders_by_stage = [
+        {"status": r.stage or "Pre-bid meeting", "count": r.count}
+        for r in frappe.get_all(
+            "Tender",
+            filters=base_filters,
+            fields=["stage", "COUNT(name) as count"],
+            group_by="stage",
+        )
+        if r.count
+    ]
+
+    tenders_by_portal = [
+        {"status": r.portal or "Other", "count": r.count}
+        for r in frappe.get_all(
+            "Tender",
+            filters=base_filters,
+            fields=["portal", "COUNT(name) as count"],
+            group_by="portal",
+        )
+        if r.count
+    ]
+
+    categories = []
+    series_to_submit = []
+    series_submitted = []
+    series_won = []
+    series_lost = []
+    series_disqualified = []
+
+    today = frappe.utils.getdate(frappe.utils.today())
+    for i in range(6, -1, -1):
+        day = frappe.utils.add_days(today, -i)
+        day_str = str(day)
+        categories.append(day.strftime("%a"))
+        day_filter = {"creation": ["between", [f"{day_str} 00:00:00", f"{day_str} 23:59:59"]]}
+        series_to_submit.append(frappe.db.count("Tender", {**day_filter, "status": "To submit"}))
+        series_submitted.append(frappe.db.count("Tender", {**day_filter, "status": "Submitted"}))
+        series_won.append(frappe.db.count("Tender", {**day_filter, "status": "Won"}))
+        series_lost.append(frappe.db.count("Tender", {**day_filter, "status": "Lost"}))
+        series_disqualified.append(frappe.db.count("Tender", {**day_filter, "status": "Disqualified"}))
+
+    return {
+        "to_submit": to_submit,
+        "submitted": submitted,
+        "won": won,
+        "lost": lost,
+        "disqualified": disqualified,
+        "disqualified_list": disqualified_list,
+        "tenders_by_stage": tenders_by_stage,
+        "tenders_by_portal": tenders_by_portal,
+        "charts": {
+            "categories": categories,
+            "to_submit": series_to_submit,
+            "submitted": series_submitted,
+            "won": series_won,
+            "lost": series_lost,
+            "disqualified": series_disqualified,
+        },
+    }
+
+
+@frappe.whitelist()
+def get_telecalling_dashboard_stats(start_date=None, end_date=None):
+    """
+    Fetch Telecalling dashboard statistics with optional date filter and 7-day trend series:
+    - all_leads
+    - average_followup (quality == 'Average')
+    - cold_needed_later (quality == 'Cold')
+    - hot_leads (quality == 'Hot')
+    - proposal_followups (leads with open/sent proposals)
+    - charts (7-day daily counts for sparklines and % change)
+    """
+    user = frappe.session.user
+    has_user_permission = frappe.db.exists("User Permission", {"user": user, "allow": "User"})
+
+    lead_filters = {}
+    if has_user_permission:
+        lead_filters["owner_name"] = user
+
+    if start_date and end_date:
+        lead_filters["creation"] = ["between", [start_date, f"{end_date} 23:59:59"]]
+    elif start_date:
+        lead_filters["creation"] = [">=", start_date]
+    elif end_date:
+        lead_filters["creation"] = ["<=", f"{end_date} 23:59:59"]
+
+    all_leads = 0
+    average_followup = 0
+    cold_needed_later = 0
+    hot_leads = 0
+    proposal_followups = 0
+
+    categories = []
+    series_all = []
+    series_hot = []
+    series_avg = []
+    series_cold = []
+    series_proposals = []
+    leads_by_status = []
+
+    if frappe.has_permission("Lead", "read"):
+        all_leads = frappe.db.count("Lead", lead_filters)
+        average_followup = frappe.db.count("Lead", {**lead_filters, "quality": "Average"})
+        cold_needed_later = frappe.db.count("Lead", {**lead_filters, "quality": "Cold"})
+        hot_leads = frappe.db.count("Lead", {**lead_filters, "quality": "Hot"})
+
+        try:
+            status_rows = frappe.get_all(
+                "Lead",
+                filters=lead_filters,
+                fields=["workflow_state as status", "COUNT(name) as count"],
+                group_by="workflow_state",
+            )
+            leads_by_status = [
+                {"status": row.status or "New Lead", "count": row.count}
+                for row in status_rows
+                if row.count
+            ]
+        except Exception as e:
+            frappe.log_error(f"Error grouping leads by status: {str(e)}")
+
+        try:
+            date_sql = ""
+            params = []
+            if has_user_permission:
+                date_sql += " AND l.owner_name = %s"
+                params.append(user)
+            if start_date and end_date:
+                date_sql += " AND p.creation BETWEEN %s AND %s"
+                params.extend([start_date, f"{end_date} 23:59:59"])
+            elif start_date:
+                date_sql += " AND p.creation >= %s"
+                params.append(start_date)
+            elif end_date:
+                date_sql += " AND p.creation <= %s"
+                params.append(f"{end_date} 23:59:59")
+
+            res = frappe.db.sql(f"""
+                SELECT COUNT(DISTINCT p.lead)
+                FROM `tabProposal` p
+                INNER JOIN `tabLead` l ON l.name = p.lead
+                WHERE p.lead IS NOT NULL AND p.lead != ''
+                AND COALESCE(p.status, '') NOT IN ('Accepted', 'Rejected', 'Cancelled', 'Approved', 'Declined')
+                {date_sql}
+            """, tuple(params))
+            proposal_followups = int(res[0][0]) if res else 0
+        except Exception as e:
+            frappe.log_error(f"Error counting proposal followups: {str(e)}")
+
+        # Build 7-day trend series for sparklines
+        today = frappe.utils.getdate(frappe.utils.today())
+        for i in range(6, -1, -1):
+            day = frappe.utils.add_days(today, -i)
+            day_str = str(day)
+            categories.append(day.strftime("%a"))
+            day_range = ["between", [f"{day_str} 00:00:00", f"{day_str} 23:59:59"]]
+            base_day_filter = {"creation": day_range}
+            if has_user_permission:
+                base_day_filter["owner_name"] = user
+
+            series_all.append(frappe.db.count("Lead", base_day_filter))
+            series_hot.append(frappe.db.count("Lead", {**base_day_filter, "quality": "Hot"}))
+            series_avg.append(frappe.db.count("Lead", {**base_day_filter, "quality": "Average"}))
+            series_cold.append(frappe.db.count("Lead", {**base_day_filter, "quality": "Cold"}))
+            try:
+                p_params = [f"{day_str} 00:00:00", f"{day_str} 23:59:59"]
+                owner_clause = ""
+                if has_user_permission:
+                    owner_clause = " AND l.owner_name = %s"
+                    p_params.append(user)
+                p_res = frappe.db.sql(f"""
+                    SELECT COUNT(DISTINCT p.lead)
+                    FROM `tabProposal` p
+                    INNER JOIN `tabLead` l ON l.name = p.lead
+                    WHERE p.lead IS NOT NULL AND p.lead != ''
+                    AND COALESCE(p.status, '') NOT IN ('Accepted', 'Rejected', 'Cancelled', 'Approved', 'Declined')
+                    AND p.creation BETWEEN %s AND %s
+                    {owner_clause}
+                """, tuple(p_params))
+                series_proposals.append(int(p_res[0][0]) if p_res else 0)
+            except Exception:
+                series_proposals.append(0)
+    else:
+        categories = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+        series_all = [0] * 7
+        series_hot = [0] * 7
+        series_avg = [0] * 7
+        series_cold = [0] * 7
+        series_proposals = [0] * 7
+
+    return {
+        "all_leads": all_leads,
+        "average_followup": average_followup,
+        "cold_needed_later": cold_needed_later,
+        "hot_leads": hot_leads,
+        "proposal_followups": proposal_followups,
+        "leads_by_status": leads_by_status,
+        "charts": {
+            "categories": categories,
+            "all_leads": series_all,
+            "hot_leads": series_hot,
+            "average_followup": series_avg,
+            "cold_needed_later": series_cold,
+            "proposal_followups": series_proposals,
+        },
+    }
+
+
+@frappe.whitelist()
+def get_telecalling_calendar_events(start=None, end=None):
+    """
+    Fetch calendar events for Telecalling dashboard combining Events, Calls, and Meetings.
+    """
+    user = frappe.session.user
+    roles = frappe.get_roles(user)
+    is_admin = user == "Administrator" or "System Manager" in roles
+    has_user_permission = bool(frappe.db.exists("User Permission", {"user": user, "allow": "User"})) or not is_admin
+    items = []
+
+    try:
+        if frappe.has_permission("Calls", "read"):
+            call_filters = {}
+            call_or_filters = None
+            if has_user_permission:
+                call_or_filters = [["owner_name", "=", user], ["call_owner", "=", user]]
+            if start and end:
+                call_filters["call_start_time"] = ["between", [start, f"{end} 23:59:59"]]
+            calls = frappe.get_all(
+                "Calls",
+                filters=call_filters,
+                or_filters=call_or_filters,
+                fields=["name", "title", "call_for", "lead_name", "call_start_time", "call_end_time", "outgoing_call_status", "call_type", "call_owner", "color"],
+                limit_page_length=500,
+                order_by="call_start_time asc",
+            )
+            for c in calls:
+                if c.call_start_time:
+                    items.append({
+                        "id": f"call-{c.name}",
+                        "name": c.name,
+                        "doctype": "Calls",
+                        "title": f"Call: {c.title or c.lead_name or c.name}",
+                        "start": str(c.call_start_time),
+                        "end": str(c.call_end_time or c.call_start_time),
+                        "color": c.color or ("#8E33FF" if c.call_type == "Proposal Followup" else "#00A76F"),
+                        "status": c.outgoing_call_status,
+                        "call_type": c.call_type,
+                        "call_owner": c.call_owner,
+                        "lead_name": c.lead_name,
+                    })
+    except Exception as e:
+        frappe.log_error(f"Error fetching telecalling calendar calls: {str(e)}")
+
+    try:
+        if frappe.has_permission("Meeting", "read"):
+            meet_filters = {}
+            meet_or_filters = None
+            if has_user_permission:
+                meet_or_filters = [["owner_name", "=", user], ["meeting_owner", "=", user]]
+            if start and end:
+                meet_filters["from"] = ["between", [start, f"{end} 23:59:59"]]
+            meetings = frappe.get_all(
+                "Meeting",
+                filters=meet_filters,
+                or_filters=meet_or_filters,
+                fields=["name", "title", "meet_for", "lead_name", "from", "to", "outgoing_call_status", "meeting_venue", "location", "meeting_type", "meeting_owner"],
+                limit_page_length=500,
+                order_by="`from` asc",
+            )
+            for m in meetings:
+                if m.get("from"):
+                    items.append({
+                        "id": f"meeting-{m.name}",
+                        "name": m.name,
+                        "doctype": "Meeting",
+                        "title": f"Meeting: {m.title or m.lead_name or m.name}",
+                        "start": str(m.get("from")),
+                        "end": str(m.get("to") or m.get("from")),
+                        "color": "#8E33FF",
+                        "status": m.outgoing_call_status,
+                        "meeting_type": m.meeting_type,
+                        "meeting_owner": m.meeting_owner,
+                        "lead_name": m.lead_name,
+                    })
+    except Exception as e:
+        frappe.log_error(f"Error fetching telecalling calendar meetings: {str(e)}")
+
+    return items
+
+
+@frappe.whitelist()
 def get_today_activities():
     """
     Fetch today's calls and meetings.
@@ -577,12 +1049,15 @@ def get_today_activities():
     user = frappe.get_value("User", frappe.session.user, "name")
     from datetime import datetime
 
-    # Only filter by owner if the user has a User Permission record
-    has_user_permission = frappe.db.exists("User Permission", {"user": user, "allow": "User"})
+    # Filter by owner/assignee if the user has a User Permission record or is not a System Manager
+    roles = frappe.get_roles(user)
+    is_admin = user == "Administrator" or "System Manager" in roles
+    has_user_permission = bool(frappe.db.exists("User Permission", {"user": user, "allow": "User"})) or not is_admin
 
     activities = {
         "calls": [],
-        "meetings": []
+        "meetings": [],
+        "proposal_followups": []
     }
 
     # Get today's date
@@ -593,20 +1068,37 @@ def get_today_activities():
         if frappe.has_permission("Calls", "read"):
             if has_user_permission:
                 activities["calls"] = frappe.db.sql("""
-                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose
+                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose, call_type, call_owner
                     FROM `tabCalls`
                     WHERE DATE(call_start_time) = %s
-                    AND owner_name = %s
+                    AND (owner_name = %s OR call_owner = %s)
                     ORDER BY call_start_time ASC
                     LIMIT 10
-                """, (today_date, user), as_dict=True)
+                """, (today_date, user, user), as_dict=True)
+                activities["proposal_followups"] = frappe.db.sql("""
+                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose, call_type, call_owner, 'Call' AS followup_kind
+                    FROM `tabCalls`
+                    WHERE DATE(call_start_time) = %s
+                    AND call_type = 'Proposal Followup'
+                    AND (owner_name = %s OR call_owner = %s)
+                    ORDER BY call_start_time ASC
+                    LIMIT 20
+                """, (today_date, user, user), as_dict=True)
             else:
                 activities["calls"] = frappe.db.sql("""
-                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose
+                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose, call_type, call_owner
                     FROM `tabCalls`
                     WHERE DATE(call_start_time) = %s
                     ORDER BY call_start_time ASC
                     LIMIT 10
+                """, (today_date,), as_dict=True)
+                activities["proposal_followups"] = frappe.db.sql("""
+                    SELECT name, title, call_for, lead_name, call_start_time, call_end_time, outgoing_call_status, call_purpose, call_type, call_owner, 'Call' AS followup_kind
+                    FROM `tabCalls`
+                    WHERE DATE(call_start_time) = %s
+                    AND call_type = 'Proposal Followup'
+                    ORDER BY call_start_time ASC
+                    LIMIT 20
                 """, (today_date,), as_dict=True)
     except Exception as e:
         frappe.log_error(f"Error fetching calls for dashboard: {str(e)}")
@@ -616,21 +1108,43 @@ def get_today_activities():
         if frappe.has_permission("Meeting", "read"):
             if has_user_permission:
                 activities["meetings"] = frappe.db.sql("""
-                    SELECT name, title, meet_for, lead_name, `from`, `to`, outgoing_call_status, meeting_venue, location
+                    SELECT name, title, meet_for, lead_name, `from`, `to`, outgoing_call_status, meeting_venue, location, meeting_type, meeting_owner
                     FROM `tabMeeting`
                     WHERE DATE(`from`) = %s
-                    AND owner_name = %s
+                    AND (owner_name = %s OR meeting_owner = %s)
                     ORDER BY `from` ASC
                     LIMIT 10
-                """, (today_date, user), as_dict=True)
+                """, (today_date, user, user), as_dict=True)
+                proposal_meetings = frappe.db.sql("""
+                    SELECT name, title, meet_for AS call_for, lead_name, `from` AS call_start_time, `to` AS call_end_time, outgoing_call_status, meeting_type AS call_type, meeting_owner AS call_owner, 'Meeting' AS followup_kind
+                    FROM `tabMeeting`
+                    WHERE DATE(`from`) = %s
+                    AND meeting_type = 'Proposal Followup'
+                    AND (owner_name = %s OR meeting_owner = %s)
+                    ORDER BY `from` ASC
+                    LIMIT 20
+                """, (today_date, user, user), as_dict=True)
             else:
                 activities["meetings"] = frappe.db.sql("""
-                    SELECT name, title, meet_for, lead_name, `from`, `to`, outgoing_call_status, meeting_venue, location
+                    SELECT name, title, meet_for, lead_name, `from`, `to`, outgoing_call_status, meeting_venue, location, meeting_type, meeting_owner
                     FROM `tabMeeting`
                     WHERE DATE(`from`) = %s
                     ORDER BY `from` ASC
                     LIMIT 10
                 """, (today_date,), as_dict=True)
+                proposal_meetings = frappe.db.sql("""
+                    SELECT name, title, meet_for AS call_for, lead_name, `from` AS call_start_time, `to` AS call_end_time, outgoing_call_status, meeting_type AS call_type, meeting_owner AS call_owner, 'Meeting' AS followup_kind
+                    FROM `tabMeeting`
+                    WHERE DATE(`from`) = %s
+                    AND meeting_type = 'Proposal Followup'
+                    ORDER BY `from` ASC
+                    LIMIT 20
+                """, (today_date,), as_dict=True)
+            if proposal_meetings:
+                activities["proposal_followups"] = sorted(
+                    activities["proposal_followups"] + proposal_meetings,
+                    key=lambda item: str(item.get("call_start_time") or ""),
+                )
     except Exception as e:
         frappe.log_error(f"Error fetching meetings for dashboard: {str(e)}")
 
@@ -828,7 +1342,7 @@ def download_import_template(doctype):
     import json
     import openpyxl
     from io import BytesIO
-    from openpyxl.styles import Font
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
     from frappe.core.doctype.data_import.exporter import Exporter
     from frappe.desk.utils import provide_binary_file
@@ -840,12 +1354,30 @@ def download_import_template(doctype):
     # Get relevant fields for the template (mandatory + common)
     fields = [df.fieldname for df in meta.fields if (df.reqd or df.in_list_view) and df.fieldtype not in ("Section Break", "Column Break", "Tab Break", "HTML", "Button") and not df.hidden]
 
-    # Ensure requested fields are included for Lead
+    # Ensure all editable Lead fields are included in logical order
     if doctype == "Lead":
-        extra_fields = ["gstin", "phone_number", "billing_address", "remarks"]
-        for f in extra_fields:
-            if f not in fields:
-                fields.append(f)
+        fields = [
+            "lead_name",
+            "company_name",
+            "gstin",
+            "phone_number",
+            "email",
+            "service",
+            "requirement_notes",
+            "quality",
+            "enquiry_date_time",
+            "response_date_time",
+            "country",
+            "state",
+            "city",
+            "billing_address",
+            "remarks",
+            "leads_from",
+            "notes",
+        ]
+        # Keep only fields that exist on the DocType meta
+        meta_fieldnames = {df.fieldname for df in meta.fields}
+        fields = [f for f in fields if f in meta_fieldnames]
 
     # Ensure requested fields are included for Contacts
     if doctype == "Contacts":
@@ -879,8 +1411,8 @@ def download_import_template(doctype):
             if f not in fields:
                 fields.append(f)
 
-    # For Asset and Asset Assignment, include almost all visible, non-read-only fields
-    if doctype in ("Asset", "Asset Assignment"):
+    # For Asset, Asset Assignment, and Tender, include almost all visible, non-read-only fields
+    if doctype in ("Asset", "Asset Assignment", "Tender"):
         all_visible_fields = [
             df.fieldname for df in meta.fields 
             if not df.hidden and not df.read_only 
@@ -890,7 +1422,7 @@ def download_import_template(doctype):
             if f not in fields:
                 fields.append(f)
 
-    if "name" not in fields and doctype not in ("Lead", "Contacts", "Accounts", "Asset", "Asset Assignment", "Attendance"):
+    if "name" not in fields and doctype not in ("Lead", "Contacts", "Accounts", "Asset", "Asset Assignment", "Attendance", "Tender"):
         fields.insert(0, "name")
 
     export_fields = {doctype: fields}
@@ -910,11 +1442,22 @@ def download_import_template(doctype):
     ws.title = doctype[:30] # Excel sheet name limit
 
     header = csv_array[0]
+    if doctype == "Lead":
+        header = ["Lead Source" if col == "Leads from" else col for col in header]
     phone_indices = [i for i, label in enumerate(header) if "(+91-)" in label]
+
+    header_fill = PatternFill(start_color="1877F2", end_color="1877F2", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF")
+    thin_side = Side(style="thin", color="D0D7DE")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
     ws.append(header)
     for cell in ws[1]:
-        cell.font = Font(bold=True)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.border = cell_border
+        cell.alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 24
 
     # Add Sample Data for Attendance
     if doctype == "Attendance":
@@ -979,9 +1522,23 @@ def download_import_template(doctype):
     # Set column format to Text (@) for phone columns
     # We apply this to the first 100 rows to ensure user input is caught as text
     for col_idx in phone_indices:
-        col_letter = get_column_letter(col_idx + 1)
         for r in range(1, 101):
             ws.cell(row=r, column=col_idx + 1).number_format = "@"
+
+    # Apply borders to template rows (rows 2..100) and auto-fit column widths to header/content
+    num_cols = len(header)
+    for r in range(2, 101):
+        for c in range(1, num_cols + 1):
+            ws.cell(row=r, column=c).border = cell_border
+
+    for col_idx in range(1, num_cols + 1):
+        col_letter = get_column_letter(col_idx)
+        max_len = len(str(header[col_idx - 1] or ""))
+        for r in range(2, ws.max_row + 1):
+            val = ws.cell(row=r, column=col_idx).value
+            if val is not None:
+                max_len = max(max_len, len(str(val)))
+        ws.column_dimensions[col_letter].width = max(max_len + 6, 14)
 
     # Save to buffer
     xlsx_file = BytesIO()
@@ -1182,6 +1739,55 @@ def get_hr_dashboard_data():
     except Exception:
         data["pending_request"] = 0
 
+    # 3.2 Pending Reimbursement Claims Count
+    try:
+        data["pending_reimbursements"] = frappe.db.count("Reimbursement Claim", {
+            "workflow_state": "Pending"
+        })
+    except Exception:
+        data["pending_reimbursements"] = 0
+
+    # 4. Today Present & Absent (Attendance or Daily Log per HRMS Settings)
+    try:
+        settings = frappe.get_doc("HRMS Settings")
+        source = settings.get("weekly_chart_source") or "Attendance"
+    except Exception:
+        source = "Attendance"
+
+    data["attendance_source"] = source
+
+    try:
+        is_holiday = frappe.db.exists(
+            "Holidays",
+            {"holiday_date": today, "is_working_day": 0}
+        )
+    except Exception:
+        is_holiday = False
+
+    data["today_is_holiday"] = bool(is_holiday)
+
+    try:
+        if source == "Attendance":
+            res = frappe.db.sql("""
+                SELECT COUNT(DISTINCT employee)
+                FROM `tabAttendance`
+                WHERE attendance_date = %s
+                AND status IN ('Present', 'Half Day')
+            """, (today,))
+            present_today = int(res[0][0]) if res else 0
+        else:
+            res = frappe.db.sql("""
+                SELECT COUNT(DISTINCT employee)
+                FROM `tabEmployee Session`
+                WHERE login_date = %s
+            """, (today,))
+            present_today = int(res[0][0]) if res else 0
+    except Exception:
+        present_today = 0
+
+    data["present_today"] = present_today
+    data["absent_today"] = 0 if is_holiday else max(0, (data.get("total_employees") or 0) - present_today)
+
     # 5. Today's Leaves
     try:
         # Check Attendance for "On Leave" status or Leave Application for approved leaves today
@@ -1233,6 +1839,8 @@ def get_hr_dashboard_data():
         data["pending_requests_list"] = []
 
     return data
+
+
 
 
 @frappe.whitelist()
@@ -1562,6 +2170,8 @@ def get_sales_dashboard_data(start_date=None, end_date=None):
         }
 
     return data
+
+
 
 @frappe.whitelist(allow_guest=False)
 def update_my_password(old_password, new_password):
@@ -1914,6 +2524,8 @@ def get_financial_totals(start_date=None, end_date=None):
     data["categories"] = days
 
     return data
+
+
 
 @frappe.whitelist()
 def get_crm_expense_tracker_stats(start_date=None, end_date=None):
@@ -2669,6 +3281,8 @@ def get_employee_dashboard_data(attendance_range="This Month"):
     data["todays_leaves"] = hr_data.get("todays_leaves", [])
 
     return data
+
+
 
 @frappe.whitelist()
 def get_personality_dashboard_data(employee=None):
@@ -4345,7 +4959,7 @@ def get_employee_probation_info(employee, date=None):
     emp = frappe.db.get_value(
         "Employee",
         employee,
-        ["date_of_joining", "skip_probation"],
+        ["date_of_joining", "skip_probation", "probation_status"],
         as_dict=True,
     )
 
@@ -4353,6 +4967,7 @@ def get_employee_probation_info(employee, date=None):
         not emp
         or not emp.date_of_joining
         or emp.skip_probation
+        or _resolve_effective_probation_status(emp) == "Probation OK"
     ):
         return {
             "is_probation": False,
@@ -4361,6 +4976,9 @@ def get_employee_probation_info(employee, date=None):
         }
 
     check_date = getdate(date) if date else getdate(today())
+    default_probation_months = int(
+        frappe.db.get_single_value("HRMS Settings", "default_probation_months") or 3
+    )
 
     leave_types = frappe.get_all(
         "Leave Type",
@@ -4379,14 +4997,14 @@ def get_employee_probation_info(employee, date=None):
 
     for leave in leave_types:
 
-        months = leave.probation_period_months or 3
+        months = leave.probation_period_months or default_probation_months
 
         end_date = add_months(
             getdate(emp.date_of_joining),
             months,
         )
 
-        if end_date >= check_date:
+        if emp.probation_status == "Probation Not OK" or end_date >= check_date:
             restricted_types.append(leave.name)
 
             if (
@@ -4596,3 +5214,383 @@ def get_meta_lead_info(lead_id):
     return None
 
 
+@frappe.whitelist()
+def get_hr_recruiter_dashboard_data(filter_type=None, from_date=None, to_date=None):
+    """Fetch HR Recruiter dashboard data: KPIs, interview pipeline, new joiners, and selected/hold/rejected outcomes."""
+    from datetime import timedelta
+    from frappe.utils import getdate, nowdate, add_months, get_first_day, get_last_day
+
+    today_dt = getdate(nowdate())
+    if filter_type == "Last 7 Days":
+        start_date = today_dt - timedelta(days=6)
+        end_date = today_dt
+    elif filter_type == "Last Month":
+        last_month_dt = add_months(today_dt, -1)
+        start_date = getdate(get_first_day(last_month_dt))
+        end_date = getdate(get_last_day(last_month_dt))
+    elif filter_type == "Custom" and from_date and to_date:
+        start_date = getdate(from_date)
+        end_date = getdate(to_date)
+    else:  # Default: This Month
+        start_date = getdate(get_first_day(today_dt))
+        end_date = today_dt
+
+    data = {}
+
+    # 1. KPI Summary
+    try:
+        data["open_job_openings"] = frappe.db.count("Job Opening", {"status": "Open"})
+    except Exception:
+        data["open_job_openings"] = 0
+
+    try:
+        data["total_applicants"] = frappe.db.count("Job Applicant")
+    except Exception:
+        data["total_applicants"] = 0
+
+    try:
+        data["scheduled_interviews"] = frappe.db.count(
+            "Interview",
+            {"overall_status": ["in", ["Scheduled", "Rescheduled", "In Progress"]]},
+        )
+    except Exception:
+        data["scheduled_interviews"] = 0
+
+    try:
+        data["pending_referrals"] = frappe.db.count(
+            "Employee Referral",
+            {"status": "Pending"},
+        )
+    except Exception:
+        data["pending_referrals"] = 0
+
+    try:
+        data["shortlisted_applicants"] = frappe.db.count(
+            "Interview",
+            {"overall_status": "Shortlisted"},
+        )
+    except Exception:
+        data["shortlisted_applicants"] = 0
+
+    # 2. Interview Pipeline (all stages)
+    pipeline_stages = [
+        "Applied",
+        "Screening",
+        "Shortlisted",
+        "Scheduled",
+        "In Progress",
+        "Completed",
+        "Selected",
+        "On Hold",
+        "Rejected",
+    ]
+    pipeline_map = {stage: 0 for stage in pipeline_stages}
+    try:
+        rows = frappe.db.sql(
+            """
+            SELECT overall_status, COUNT(*) as count
+            FROM `tabInterview`
+            WHERE IFNULL(overall_status, '') != ''
+            GROUP BY overall_status
+            """,
+            as_dict=True,
+        )
+        for r in rows:
+            st = r.get("overall_status")
+            if st in pipeline_map:
+                pipeline_map[st] = int(r.get("count") or 0)
+    except Exception:
+        pass
+
+    data["interview_pipeline"] = [
+        {"stage": stage, "count": pipeline_map[stage]} for stage in pipeline_stages
+    ]
+
+    # 3. Upcoming / Active Interviews
+    try:
+        data["upcoming_interviews"] = frappe.db.sql(
+            """
+            SELECT
+                i.name,
+                i.job_applicant,
+                COALESCE(ja.applicant_name, i.job_applicant) AS applicant_name,
+                i.job_applied,
+                i.designation,
+                i.scheduled_on,
+                i.from_time,
+                i.overall_status
+            FROM `tabInterview` i
+            LEFT JOIN `tabJob Applicant` ja ON ja.name = i.job_applicant
+            WHERE i.overall_status IN ('Scheduled', 'Rescheduled', 'In Progress', 'Shortlisted')
+            ORDER BY i.scheduled_on ASC, i.creation DESC
+            LIMIT 15
+            """,
+            as_dict=True,
+        )
+    except Exception:
+        data["upcoming_interviews"] = []
+
+    # 4. Selected, Hold, Rejected Outcomes (from Job Applicant + Interview)
+    try:
+        selected_count = frappe.db.count("Job Applicant", {"status": "Accepted"})
+        hold_count = frappe.db.count("Job Applicant", {"status": "Hold"})
+        rejected_count = frappe.db.count("Job Applicant", {"status": "Rejected"})
+        data["outcomes"] = {
+            "selected": selected_count,
+            "hold": hold_count,
+            "rejected": rejected_count,
+        }
+    except Exception:
+        data["outcomes"] = {"selected": 0, "hold": 0, "rejected": 0}
+
+    try:
+        data["outcome_candidates"] = frappe.db.get_all(
+            "Job Applicant",
+            filters={"status": ["in", ["Accepted", "Hold", "Rejected"]]},
+            fields=["name", "applicant_name", "email_id", "job_title", "status", "modified"],
+            order_by="modified desc",
+            limit=30,
+        )
+    except Exception:
+        data["outcome_candidates"] = []
+
+    # 5. New Joiners
+    try:
+        new_joiners = frappe.db.get_all(
+            "Employee",
+            filters={
+                "status": "Active",
+                "date_of_joining": ["between", [str(start_date), str(end_date)]],
+            },
+            fields=["name", "employee_name", "designation", "department", "date_of_joining"],
+            order_by="date_of_joining desc",
+            limit=20,
+        )
+        data["new_joiners_list"] = new_joiners
+        data["new_joiners_count"] = len(new_joiners)
+    except Exception:
+        data["new_joiners_list"] = []
+        data["new_joiners_count"] = 0
+
+    return data
+
+
+def _resolve_effective_probation_status(emp, default_months=None):
+    """Treat legacy employees whose probation window already elapsed (with no reviews) as Probation OK."""
+    if not emp:
+        return "In Probation"
+    if emp.get("skip_probation"):
+        return "Probation OK"
+    status = emp.get("probation_status") or "In Probation"
+    if status != "In Probation":
+        return status
+    doj = emp.get("date_of_joining")
+    if doj:
+        if default_months is None:
+            default_months = int(
+                frappe.db.get_single_value("HRMS Settings", "default_probation_months") or 3
+            )
+        end_date = add_months(getdate(doj), max(1, default_months))
+        if end_date < getdate(today()):
+            emp_name = emp.get("name")
+            has_reviews = (
+                frappe.db.exists("Probation Review", {"employee": emp_name})
+                if emp_name
+                else False
+            )
+            if not has_reviews:
+                return "Probation OK"
+    return status
+
+
+def _get_probation_settings_values():
+    default_months = int(
+        frappe.db.get_single_value("HRMS Settings", "default_probation_months") or 3
+    )
+    max_warnings = int(
+        frappe.db.get_single_value("HRMS Settings", "max_probation_warnings") or 3
+    )
+    return {
+        "default_probation_months": max(1, default_months),
+        "max_probation_warnings": max(1, max_warnings),
+    }
+
+@frappe.whitelist()
+def get_employee_probation_details(employee):
+    """Fetch probation status, dynamic settings, and monthly reviews for an employee."""
+    if not employee:
+        frappe.throw(_("Employee is required"))
+
+    settings = _get_probation_settings_values()
+    emp = frappe.db.get_value(
+        "Employee",
+        employee,
+        [
+            "name",
+            "employee_name",
+            "date_of_joining",
+            "skip_probation",
+            "probation_status",
+            "probation_end_date",
+            "probation_confirmed_date",
+            "warning_count",
+            "status",
+            "email",
+            "personal_email",
+        ],
+        as_dict=True,
+    )
+    if not emp:
+        frappe.throw(_("Employee not found"))
+
+    effective_status = _resolve_effective_probation_status(
+        emp, settings["default_probation_months"]
+    )
+    computed_end_date = emp.probation_end_date
+    if not computed_end_date and emp.date_of_joining and not emp.skip_probation:
+        computed_end_date = str(
+            add_months(getdate(emp.date_of_joining), settings["default_probation_months"])
+        )
+
+    reviews = frappe.get_all(
+        "Probation Review",
+        filters={"employee": employee},
+        fields=[
+            "name",
+            "review_month",
+            "review_date",
+            "reviewer",
+            "performance_rating",
+            "review_outcome",
+            "warning_issued",
+            "warning_remarks",
+            "remarks",
+        ],
+        order_by="review_month asc, creation asc",
+    )
+
+    return {
+        "settings": settings,
+        "employee": {
+            "name": emp.name,
+            "employee_name": emp.employee_name,
+            "date_of_joining": str(emp.date_of_joining) if emp.date_of_joining else None,
+            "skip_probation": int(emp.skip_probation or 0),
+            "probation_status": effective_status,
+            "probation_end_date": str(computed_end_date) if computed_end_date else None,
+            "probation_confirmed_date": str(emp.probation_confirmed_date) if emp.probation_confirmed_date else None,
+            "warning_count": int(emp.warning_count or 0),
+            "status": emp.status,
+            "email": emp.email or emp.personal_email or "",
+        },
+        "reviews": reviews,
+    }
+
+
+@frappe.whitelist()
+def save_probation_review(
+    employee,
+    review_month,
+    review_date=None,
+    performance_rating="Meets Expectations",
+    review_outcome="Satisfactory",
+    warning_issued=0,
+    warning_remarks="",
+    remarks="",
+):
+    """Create a monthly probation review and update warning count / probation status."""
+    settings = _get_probation_settings_values()
+    month_num = int(review_month)
+    if month_num < 1 or month_num > settings["default_probation_months"]:
+        frappe.throw(
+            _("Review Month must be between 1 and {0}.").format(settings["default_probation_months"])
+        )
+
+    if frappe.db.exists("Probation Review", {"employee": employee, "review_month": month_num}):
+        frappe.throw(_("A review for Month {0} already exists for this employee.").format(month_num))
+
+    is_warning = int(warning_issued or 0)
+    current_warnings = frappe.db.count("Probation Review", {"employee": employee, "warning_issued": 1})
+    if is_warning and current_warnings >= settings["max_probation_warnings"]:
+        frappe.throw(
+            _("Maximum {0} warnings allowed during probation.").format(settings["max_probation_warnings"])
+        )
+
+    doc = frappe.get_doc(
+        {
+            "doctype": "Probation Review",
+            "employee": employee,
+            "review_month": month_num,
+            "review_date": review_date or today(),
+            "reviewer": frappe.session.user,
+            "performance_rating": performance_rating,
+            "review_outcome": review_outcome,
+            "warning_issued": is_warning,
+            "warning_remarks": warning_remarks,
+            "remarks": remarks,
+        }
+    )
+    doc.insert(ignore_permissions=True)
+
+    new_warning_count = current_warnings + (1 if is_warning else 0)
+    frappe.db.set_value("Employee", employee, "warning_count", new_warning_count)
+
+    if review_outcome == "Probation Not OK":
+        frappe.db.set_value("Employee", employee, "probation_status", "Probation Not OK")
+
+    frappe.db.commit()
+    return {"name": doc.name, "warning_count": new_warning_count}
+
+
+@frappe.whitelist()
+def confirm_probation_ok(employee, send_mail=0, email_template=None, custom_subject=None):
+    """Mark employee Probation OK and optionally send a manual template-based confirmation email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+
+    frappe.db.set_value(
+        "Employee",
+        employee,
+        {
+            "probation_status": "Probation OK",
+            "probation_confirmed_date": today(),
+        },
+    )
+
+    mail_sent = False
+    if int(send_mail or 0) == 1:
+        emp_doc = frappe.get_doc("Employee", employee)
+        recipient = emp_doc.email or emp_doc.personal_email
+        if not recipient:
+            frappe.throw(_("Employee does not have an email address configured."))
+        if not email_template:
+            frappe.throw(_("Please select an Email Template to send the confirmation email."))
+
+        tpl = frappe.get_doc("Email Template", email_template)
+        subject = custom_subject or frappe.render_template(tpl.subject or "Probation Confirmation", {"doc": emp_doc})
+        message = frappe.render_template(tpl.response_html or tpl.response or "", {"doc": emp_doc})
+        frappe.sendmail(recipients=[recipient], subject=subject, message=message)
+        mail_sent = True
+
+    frappe.db.commit()
+    return {"probation_status": "Probation OK", "mail_sent": mail_sent}
+
+
+@frappe.whitelist()
+def mark_probation_not_ok_and_exit(employee, new_status="Left", relieving_date=None):
+    """Mark employee Probation Not OK and update status to Left/Terminated with no automated email."""
+    if not employee or not frappe.db.exists("Employee", employee):
+        frappe.throw(_("Employee not found"))
+    if new_status not in ("Left", "Terminated"):
+        frappe.throw(_("Status must be Left or Terminated."))
+
+    updates = {
+        "probation_status": "Probation Not OK",
+        "status": new_status,
+    }
+    if frappe.db.has_column("Employee", "relieving_date"):
+        updates["relieving_date"] = relieving_date or today()
+
+    frappe.db.set_value("Employee", employee, updates)
+    frappe.db.commit()
+    return {"probation_status": "Probation Not OK", "status": new_status}

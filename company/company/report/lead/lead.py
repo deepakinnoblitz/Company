@@ -20,8 +20,7 @@ def get_columns():
         {"label": "Phone", "fieldname": "phone_number", "fieldtype": "Phone", "width": 140},
         {"label": "Email", "fieldname": "email", "fieldtype": "Data", "width": 180},
         {"label": "Service", "fieldname": "service", "fieldtype": "Link", "options": "Service", "width": 140},
-        {"label": "Leads Type", "fieldname": "leads_type", "fieldtype": "Data", "width": 100},
-        {"label": "Leads From", "fieldname": "leads_from", "fieldtype": "Link", "options": "Lead From", "width": 100},
+        {"label": "Lead Source", "fieldname": "leads_from", "fieldtype": "Link", "options": "Lead From", "width": 100},
         {"label": "Owner", "fieldname": "owner_name", "fieldtype": "Link", "options": "User", "width": 150},
     ]
 
@@ -40,10 +39,6 @@ def get_data(filters):
     if filters.get("to_date"):
         conditions.append("DATE(l.creation) <= %(to_date)s")
         values["to_date"] = filters["to_date"]
-
-    if filters.get("leads_type"):
-        conditions.append("l.leads_type = %(leads_type)s")
-        values["leads_type"] = filters["leads_type"]
 
     if filters.get("leads_from"):
         conditions.append("l.leads_from = %(leads_from)s")
@@ -76,7 +71,6 @@ def get_data(filters):
             l.phone_number,
             l.email,
             l.service,
-            l.leads_type,
             l.leads_from,
             l.owner_name,
             u.full_name AS owner_full_name,
@@ -97,24 +91,12 @@ def get_data(filters):
 # ------------------------------------------------------
 def get_summary(data):
     total = len(data)
-    incoming = sum(1 for d in data if d.get("leads_type") == "Incoming")
-    outgoing = sum(1 for d in data if d.get("leads_type") == "Outgoing")
 
     return [
         {
             "label": "Total Leads",
             "value": total,
             "indicator": "Blue"
-        },
-        {
-            "label": "Incoming Leads",
-            "value": incoming,
-            "indicator": "Green"
-        },
-        {
-            "label": "Outgoing Leads",
-            "value": outgoing,
-            "indicator": "Orange"
         }
     ]
 

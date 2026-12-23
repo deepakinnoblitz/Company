@@ -11,12 +11,6 @@ frappe.query_reports["Lead"] = {
 			fieldtype: "Date"
 		},
 		{
-			fieldname: "leads_type",
-			label: "Leads Type",
-			fieldtype: "Select",
-			options: "\nIncoming\nOutgoing"
-		},
-		{
 			fieldname: "leads_from",
 			label: "Leads From",
 			fieldtype: "Link",

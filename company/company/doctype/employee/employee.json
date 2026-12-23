@@ -44,7 +44,12 @@
   "total_deductions",
   "net_salary",
   "section_break_sgcv",
-  "documents"
+  "documents",
+  "probation_tab",
+  "probation_status",
+  "probation_end_date",
+  "probation_confirmed_date",
+  "warning_count"
  ],
  "fields": [
   {
@@ -267,6 +272,34 @@
    "fieldname": "employee_details_section",
    "fieldtype": "Section Break",
    "label": "Employee Details"
+  },
+  {
+   "fieldname": "probation_tab",
+   "fieldtype": "Tab Break",
+   "label": "Probation"
+  },
+  {
+   "default": "In Probation",
+   "fieldname": "probation_status",
+   "fieldtype": "Select",
+   "label": "Probation Status",
+   "options": "In Probation\nProbation OK\nProbation Not OK"
+  },
+  {
+   "fieldname": "probation_end_date",
+   "fieldtype": "Date",
+   "label": "Probation End Date"
+  },
+  {
+   "fieldname": "probation_confirmed_date",
+   "fieldtype": "Date",
+   "label": "Probation Confirmed Date"
+  },
+  {
+   "default": "0",
+   "fieldname": "warning_count",
+   "fieldtype": "Int",
+   "label": "Warning Count"
   }
  ],
  "grid_page_length": 50,
@@ -300,6 +333,19 @@
    "read": 1,
    "report": 1,
    "role": "HR",
+   "select": 1,
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "HR Recruiter",
    "select": 1,
    "share": 1,
    "write": 1

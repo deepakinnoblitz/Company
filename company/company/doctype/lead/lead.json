@@ -14,8 +14,9 @@
   "email",
   "emails",
   "service",
-  "leads_type",
+  "requirement_notes",
   "leads_from",
+  "quality",
   "remarks",
   "column_break_jxmk",
   "company_name",
@@ -24,6 +25,8 @@
   "city",
   "status",
   "billing_address",
+  "enquiry_date_time",
+  "response_date_time",
   "date_and_time",
   "notes",
   "section_break_cfqn",
@@ -93,12 +96,37 @@
    "options": "Service"
   },
   {
+   "fieldname": "requirement_notes",
+   "fieldtype": "Small Text",
+   "label": "Requirement Notes"
+  },
+  {
+   "fieldname": "quality",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Quality",
+   "options": "\nHot\nAverage\nCold"
+  },
+  {
+   "fieldname": "enquiry_date_time",
+   "fieldtype": "Datetime",
+   "label": "Enquiry Date & Time"
+  },
+  {
+   "fieldname": "response_date_time",
+   "fieldtype": "Datetime",
+   "label": "Response Date & Time"
+  },
+  {
+   "default": "India",
    "fieldname": "country",
    "fieldtype": "Link",
    "label": "Country",
    "options": "Country"
   },
   {
+   "default": "Tamil Nadu",
    "fieldname": "state",
    "fieldtype": "Select",
    "in_list_view": 1,
@@ -113,14 +141,6 @@
    "fieldname": "remarks",
    "fieldtype": "Small Text",
    "label": "Remarks"
-  },
-  {
-   "fieldname": "leads_type",
-   "fieldtype": "Select",
-   "in_standard_filter": 1,
-   "label": "Leads Type",
-   "options": "\nIncoming\nOutgoing",
-   "reqd": 1
   },
   {
    "fieldname": "leads_from",
@@ -287,6 +307,30 @@
    "read": 1,
    "report": 1,
    "role": "CRM And Sales",
+   "select": 1,
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Telecalling",
+   "select": 1,
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Technical Sales",
    "select": 1,
    "share": 1,
    "write": 1

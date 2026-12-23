@@ -12,7 +12,6 @@
   "phone_number",
   "email",
   "service",
-  "leads_type",
   "leads_from",
   "remarks",
   "column_break_jxmk",
@@ -66,6 +65,7 @@
    "reqd": 1
   },
   {
+   "default": "India",
    "fieldname": "country",
    "fieldtype": "Link",
    "label": "Country",
@@ -73,6 +73,7 @@
    "reqd": 1
   },
   {
+   "default": "Tamil Nadu",
    "fieldname": "state",
    "fieldtype": "Select",
    "label": "State",
@@ -87,13 +88,6 @@
    "fieldname": "remarks",
    "fieldtype": "Small Text",
    "label": "Remarks"
-  },
-  {
-   "fieldname": "leads_type",
-   "fieldtype": "Select",
-   "label": "Leads Type",
-   "options": "\nIncoming\nOutgoing",
-   "reqd": 1
   },
   {
    "fieldname": "leads_from",
@@ -116,7 +110,7 @@
    "fieldname": "status",
    "fieldtype": "Select",
    "label": "Status",
-   "options": "New Lead\nContacted\nQualified\nProposal Sent\nIn Negotiation\nFollow-up Scheduled\nOn Hold\nNot Interested\nIn Active\nClosed"
+   "options": "New Lead\nContacted\nQualified\nProposal Sent\nIn Negotiation\nFollow-up Scheduled\nOn Hold\nIn Active\nNot Interested\nProject Awarded"
   },
   {
    "fieldname": "move_to_party",
