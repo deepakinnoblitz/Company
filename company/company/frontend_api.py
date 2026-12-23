@@ -4178,26 +4178,30 @@ def get_contact_list(filters=None, or_filters=None, limit_start=0, limit_page_le
                 new_filters.append(f)
         filters = new_filters
 
+    has_lead_perm = frappe.has_permission("Lead", "read")
+    contact_fields = [
+        "name",
+        "first_name",
+        "email",
+        "phone",
+        "designation",
+        "source_lead",
+        "address",
+        "notes",
+        "country",
+        "state",
+        "city",
+        "customer_type",
+        "owner",
+        "creation",
+        "modified",
+    ]
+    if has_lead_perm:
+        contact_fields.append("source_lead.lead_name")
+
     contacts = frappe.get_list(
         "Contacts",
-        fields=[
-            "name",
-            "first_name",
-            "email",
-            "phone",
-            "designation",
-            "source_lead",
-            "source_lead.lead_name",
-            "address",
-            "notes",
-            "country",
-            "state",
-            "city",
-            "customer_type",
-            "owner",
-            "creation",
-            "modified"
-        ],
+        fields=contact_fields,
         filters=filters,
         or_filters=or_filters,
         limit_start=limit_start,
@@ -4210,8 +4214,12 @@ def get_contact_list(filters=None, or_filters=None, limit_start=0, limit_page_le
 
     # Map lead_name to source_lead.lead_name if needed
     for c in contacts:
-        if "lead_name" in c:
+        if "lead_name" in c and c["lead_name"]:
             c["source_lead.lead_name"] = c["lead_name"]
+        elif c.get("source_lead"):
+            lead_title = frappe.db.get_value("Lead", c["source_lead"], "lead_name") or ""
+            c["lead_name"] = lead_title
+            c["source_lead.lead_name"] = lead_title
 
     # Fetch all child table entries for these contacts
     contact_names = [c["name"] for c in contacts]
