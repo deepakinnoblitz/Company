@@ -2844,6 +2844,75 @@ def get_employee_dashboard_data(attendance_range="This Month"):
         
         data["weekly_attendance"] = weekly_attendance
         data["weekly_chart_source"] = source
+
+        # Current calendar week (Mon-Sun) Total Login Hours & Balance from Holiday List
+        today_dt = frappe.utils.getdate(today)
+        week_start_dt = frappe.utils.add_days(today_dt, -today_dt.weekday())
+        week_end_dt = frappe.utils.add_days(week_start_dt, 6)
+        week_start_str = frappe.utils.get_date_str(week_start_dt)
+        week_end_str = frappe.utils.get_date_str(week_end_dt)
+
+        week_holidays = frappe.get_all(
+            "Holidays",
+            filters={"holiday_date": ["between", [week_start_str, week_end_str]]},
+            fields=["holiday_date", "is_working_day"],
+        )
+        week_holiday_map = {
+            frappe.utils.get_date_str(h.holiday_date): int(h.is_working_day or 0)
+            for h in week_holidays
+        }
+
+        working_days_count = 0
+        holiday_days_count = 0
+        for idx in range(7):
+            d_dt = frappe.utils.add_days(week_start_dt, idx)
+            d_str = frappe.utils.get_date_str(d_dt)
+            if d_str in week_holiday_map:
+                if week_holiday_map[d_str]:
+                    working_days_count += 1
+                else:
+                    holiday_days_count += 1
+            elif d_dt.weekday() == 6:
+                holiday_days_count += 1
+            else:
+                working_days_count += 1
+
+        daily_hours = flt(getattr(frappe.get_single("HRMS Settings"), "salary_slip_present_threshold", 0)) or 8.0
+        if daily_hours < 6.0:
+            daily_hours = 8.0
+        weekly_target_hours = round(working_days_count * daily_hours, 2)
+
+        if source == "Daily Log":
+            week_hours_row = frappe.db.sql(
+                """
+                SELECT COALESCE(SUM(total_work_hours), 0) AS hrs
+                FROM `tabEmployee Session`
+                WHERE employee = %s AND login_date >= %s AND login_date <= %s
+                """,
+                (employee, week_start_str, today),
+                as_dict=True,
+            )
+        else:
+            week_hours_row = frappe.db.sql(
+                """
+                SELECT COALESCE(SUM(working_hours_decimal), 0) AS hrs
+                FROM `tabAttendance`
+                WHERE employee = %s AND attendance_date >= %s AND attendance_date <= %s
+                """,
+                (employee, week_start_str, today),
+                as_dict=True,
+            )
+
+        total_login_hours = round(flt(week_hours_row[0].hrs if week_hours_row else 0), 2)
+        balance_hours = round(max(0.0, weekly_target_hours - total_login_hours), 2)
+
+        data["weekly_hours_summary"] = {
+            "total_login_hours": total_login_hours,
+            "weekly_target_hours": weekly_target_hours,
+            "balance_hours": balance_hours,
+            "working_days": working_days_count,
+            "holiday_days": holiday_days_count,
+        }
     except Exception as e:
         import traceback
         frappe.log_error(f"Error fetching weekly attendance:\n{traceback.format_exc()}", "Dashboard Error")
@@ -4109,26 +4178,30 @@ def get_contact_list(filters=None, or_filters=None, limit_start=0, limit_page_le
                 new_filters.append(f)
         filters = new_filters
 
+    has_lead_perm = frappe.has_permission("Lead", "read")
+    contact_fields = [
+        "name",
+        "first_name",
+        "email",
+        "phone",
+        "designation",
+        "source_lead",
+        "address",
+        "notes",
+        "country",
+        "state",
+        "city",
+        "customer_type",
+        "owner",
+        "creation",
+        "modified",
+    ]
+    if has_lead_perm:
+        contact_fields.append("source_lead.lead_name")
+
     contacts = frappe.get_list(
         "Contacts",
-        fields=[
-            "name",
-            "first_name",
-            "email",
-            "phone",
-            "designation",
-            "source_lead",
-            "source_lead.lead_name",
-            "address",
-            "notes",
-            "country",
-            "state",
-            "city",
-            "customer_type",
-            "owner",
-            "creation",
-            "modified"
-        ],
+        fields=contact_fields,
         filters=filters,
         or_filters=or_filters,
         limit_start=limit_start,
@@ -4141,8 +4214,12 @@ def get_contact_list(filters=None, or_filters=None, limit_start=0, limit_page_le
 
     # Map lead_name to source_lead.lead_name if needed
     for c in contacts:
-        if "lead_name" in c:
+        if "lead_name" in c and c["lead_name"]:
             c["source_lead.lead_name"] = c["lead_name"]
+        elif c.get("source_lead"):
+            lead_title = frappe.db.get_value("Lead", c["source_lead"], "lead_name") or ""
+            c["lead_name"] = lead_title
+            c["source_lead.lead_name"] = lead_title
 
     # Fetch all child table entries for these contacts
     contact_names = [c["name"] for c in contacts]
