@@ -855,8 +855,18 @@ def get_session_detail(name):
     if not session:
         return None
 
-    # Get employee name
-    session.employee_name = frappe.db.get_value("Employee", session.employee, "employee_name")
+    # Get employee details
+    emp_info = frappe.db.get_value(
+        "Employee",
+        session.employee,
+        ["employee_name", "designation", "department", "profile_picture"],
+        as_dict=True,
+    ) or {}
+    session.employee_name = emp_info.get("employee_name")
+    session.designation = emp_info.get("designation")
+    session.department = emp_info.get("department")
+    session.profile_picture = emp_info.get("profile_picture")
+    session.company = frappe.defaults.get_user_default("Company") or frappe.db.get_single_value("Global Defaults", "default_company") or ""
 
     # Get intervals
     session.intervals = frappe.get_all("Employee Session Interval",
